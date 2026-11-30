@@ -23,11 +23,13 @@
 .meg-t10-expense button:disabled{cursor:not-allowed;opacity:.52}
 .meg-t10-expense :is(input,select,textarea,button):focus-visible{outline:2px solid #21fff0;outline-offset:2px}
 .meg-t10-expense-header{
- display:flex;align-items:center;gap:14px;padding:14px 18px;
- min-height:100px;
- background:linear-gradient(100deg,#012b31 0%,#023036ed 35%,#02343b88 65%,#03464b33 100%),
-  url('/meg-assets/hero.webp') right 44%/cover no-repeat;
- border-bottom:1px solid #16d5c43d
+ display:flex;align-items:center;gap:14px;padding:15px 19px;
+ min-height:116px;
+ background:
+  linear-gradient(90deg,#01272cfb 0%,#012d32f0 27%,#01353cc7 48%,#013d434c 75%,#022f3320 100%),
+  url('/meg-assets/stage10-finance-hero.svg') right center/cover no-repeat;
+ border-bottom:1px solid #20dac847;
+ box-shadow:inset 0 -1px #14e9d521,inset 0 1px #ffffff11;
 }
 .meg-t10-expense-head-icon{display:grid;place-items:center;width:40px;height:40px;flex:none;border-radius:13px;border:1px solid #0cc6be;background:linear-gradient(#0b5559,#00353d);color:#edfffc;font-size:1.55rem;box-shadow:inset 0 1px #b4ffef30,0 5px 11px #0004}
 .meg-t10-expense svg{width:18px;height:18px;flex:none}
@@ -246,4 +248,54 @@
 @media(max-width:1024px){
 .meg-t10-expense-primary>.meg-t10-expense-notes{margin-top:2px}
 .meg-t10-expense-primary>.meg-t10-expense-notes textarea{height:76px;min-height:55px}
+}
+
+
+/* Etapa 10: acabamento visual aprovado como direcao, sem alterar contrato financeiro.
+   O banner é um asset decorativo original; o resumo continua lendo os dados existentes. */
+@media (min-width:1025px){
+ .meg-t10-expense-summary dl{
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:7px;
+  align-content:start;
+ }
+ .meg-t10-expense-summary dl>div{
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  padding:7px 9px;
+  border:1px solid #137e80;
+  border-radius:10px;
+  background:linear-gradient(135deg,#063d46a8,#012b34d8);
+  min-width:0;
+  line-height:1.25;
+ }
+ .meg-t10-expense-summary dl>div:last-child:nth-child(odd){grid-column:1/-1}
+ .meg-t10-expense-summary dl>div dt,
+ .meg-t10-expense-summary dl>div dd{min-width:0;overflow-wrap:anywhere}
+}
+.meg-t10-expense-header .meg-t10-expense-title h2{
+ text-shadow:0 2px 8px #001b22c4,0 1px 2px #001b22;
+}
+.meg-t10-expense-footer-save:not(:disabled):hover{
+ filter:brightness(1.06);
+ box-shadow:0 0 14px #1bdfcf50,inset 0 1px #e6fffb70;
+}
+.meg-t10-expense-footer-back:not(:disabled):hover{
+ background:#064b52;
+ border-color:#62f7e7;
+}
+@media(max-width:639px){
+ .meg-t10-expense-header{
+  background-position:right center;
+ }
+}
+
+/* Legibilidade do cabeçalho em tela estreita: a arte permanece decorativa. */
+@media(max-width:639px){
+ .meg-t10-expense-header{
+  background-image:
+   linear-gradient(90deg,#01252af5 0%,#012b30f1 56%,#01333ac9 100%),
+   url('/meg-assets/stage10-finance-hero.svg');
+ }
 }
