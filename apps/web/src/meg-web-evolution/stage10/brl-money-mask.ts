@@ -16,6 +16,18 @@ export function brlFromPasted(value:string):BRLInput{
  const digits=value.replace(/\D/g,'').replace(/^0+(?=\d)/,'').slice(-13);
  return {digits,negative:/-/.test(value)||/\(/.test(value)&&/\)/.test(value)};
 }
+/** Valor canônico da API é decimal em REAIS (ex.: "650" ou "650.50").
+ * A máscara de digitação, ao contrário, recebe dígitos em CENTAVOS.
+ * Conversão estrita em strings, sem float e sem truncamento silencioso.
+ * Valores nulos/invalidos ou fora dos limites da máscara falham fechados.
+ */
+export function brlFromCanonicalDecimal(value:string):BRLInput|null {
+ if(!/^\d+(?:\.\d{1,2})?$/.test(value))return null;
+ const [whole,fraction='']=value.split('.');
+ const digits=(whole+fraction.padEnd(2,'0')).replace(/^0+(?=\d)/,'');
+ if(digits.length>13||!/[1-9]/.test(digits))return null;
+ return {digits,negative:false};
+}
 export function brlFormatted(state:BRLInput):string{
  const normalized=state.digits.replace(/^0+(?=\d)/,'');
  const full=(normalized||'0').padStart(3,'0');

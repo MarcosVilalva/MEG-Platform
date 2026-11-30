@@ -11,7 +11,7 @@ import {financeClient} from '../../app/finance-client';
 import {authenticatedRequest} from '../../app/auth-client';
 import {stage10LocalQaWriteOptIn,approvedQaCatalogs,toQaMonetaryExpense} from './stage10-qa-monetary-create';
 import {createStage10QaExpenseWithDurableReadback,pendingQaCreateForUser,recoverStage10QaCreateWithoutPayload} from './stage10-qa-durable-create';
-import {brlFromPasted,brlSignedDecimal} from '../stage10/brl-money-mask';
+import {brlFromCanonicalDecimal,brlSignedDecimal} from '../stage10/brl-money-mask';
 import prismCssText from '../stage08-qa/prism-type-pilot.css?inline';
 import '../launches/new-launch.css';
 import '../launches/launch-type-picker.css';
@@ -68,7 +68,10 @@ function existingExpenseDraft(
  if(method?.type==='credit'||method?.type==='benefit')return null;
  const amountText=String(event.amount);
  if(!/^\d+(?:\.\d{1,2})?$/.test(amountText))return null;
- const amountInput=brlSignedDecimal(brlFromPasted(amountText));
+ // API: unidades monetárias em reais. Máscara: dígitos em centavos.
+ const cents=brlFromCanonicalDecimal(amountText);
+ if(!cents)return null;
+ const amountInput=brlSignedDecimal(cents);
  if(!amountInput)return null;
  const validCategory=event.categoryId&&catalogs.categories.some(item=>item.id===event.categoryId);
  const validMethod=event.paymentMethodId&&catalogs.paymentMethods.some(item=>item.id===event.paymentMethodId);
