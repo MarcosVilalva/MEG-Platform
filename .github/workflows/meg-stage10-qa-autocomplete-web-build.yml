@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/meg-stage10-qa-autocomplete-web-build.yml
       - apps/web/src/meg-web-evolution/stage10/ExpenseForm.tsx
+      - apps/web/src/meg-web-evolution/stage10/ExpenseForm.css
       - apps/web/src/meg-web-evolution/integrated-qa/PrismOperationalLaunches.tsx
       - apps/web/src/meg-web-evolution/stage10/brl-money-mask.ts
       - apps/web/src/meg-web-evolution/stage10/brl-money-mask.canonical.contract.test.mjs

@@ -1,24 +1,70 @@
-/* MEG Web Evolution, Etapa 10: painel compacto e isolado, sem CSS legado. */
-.meg-t10-expense-backdrop{position:fixed;inset:0;z-index:1900;display:grid;place-items:center;padding:8px;background:rgba(0,15,19,.83);backdrop-filter:blur(10px);color:#e8faf8;font-family:Inter,system-ui,sans-serif}
-.meg-t10-expense{box-sizing:border-box;position:relative;width:min(1510px,100%);height:min(820px,calc(100dvh - 16px));min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden;border:1px solid #17dfd1;border-radius:22px;background:radial-gradient(ellipse at 68% -25%,#0b6d7070,transparent 50%),linear-gradient(130deg,#032e33,#021820 61%,#063d3d);box-shadow:0 24px 75px #000b,0 0 32px #11d6c027,inset 0 1px #4cffee55}
+/* Etapa 10: formulário Web no shell, referência oficial de Novo Lançamento.
+   O diálogo mantém bloqueio de interação externa e foco protegido.
+   O shell existente permanece visível, mas não é uma nova autoridade financeira. */
+.meg-t10-expense-backdrop{
+ position:fixed;inset:0;z-index:1900;
+ display:flex;align-items:stretch;justify-content:flex-end;
+ padding:calc(5.35rem + .45rem) .8rem .65rem calc(var(--meg-sidebar-wide,13rem) + .8rem);
+ background:transparent;color:#e8faf8;
+ font-family:Inter,system-ui,sans-serif
+}
+.meg-shell.is-sidebar-collapsed .meg-t10-expense-backdrop{
+ padding-left:calc(var(--meg-sidebar-compact,4.5rem) + .8rem)
+}
+.meg-t10-expense{
+ box-sizing:border-box;position:relative;width:100%;height:100%;
+ min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+ overflow:hidden;border:1px solid #17dfd1;border-radius:18px;
+ background:radial-gradient(ellipse at 68% -25%,#0b6d7070,transparent 50%),linear-gradient(130deg,#032e33,#021820 61%,#063d3d);
+ box-shadow:0 16px 45px #0009,0 0 24px #11d6c01d,inset 0 1px #4cffee55
+}
 .meg-t10-expense *{box-sizing:border-box}
 .meg-t10-expense button{font:inherit;cursor:pointer}
 .meg-t10-expense button:disabled{cursor:not-allowed;opacity:.52}
 .meg-t10-expense :is(input,select,textarea,button):focus-visible{outline:2px solid #21fff0;outline-offset:2px}
-.meg-t10-expense-header{display:flex;align-items:center;gap:12px;padding:12px 16px 9px;min-height:82px;background:linear-gradient(110deg,#012b31c9,#02343b91 65%,#03464b75);border-bottom:1px solid #16d5c43d}
+.meg-t10-expense-header{
+ display:flex;align-items:center;gap:14px;padding:14px 18px;
+ min-height:100px;
+ background:linear-gradient(100deg,#012b31 0%,#023036ed 35%,#02343b88 65%,#03464b33 100%),
+  url('/meg-assets/hero.webp') right 44%/cover no-repeat;
+ border-bottom:1px solid #16d5c43d
+}
 .meg-t10-expense-head-icon{display:grid;place-items:center;width:40px;height:40px;flex:none;border-radius:13px;border:1px solid #0cc6be;background:linear-gradient(#0b5559,#00353d);color:#edfffc;font-size:1.55rem;box-shadow:inset 0 1px #b4ffef30,0 5px 11px #0004}
 .meg-t10-expense svg{width:18px;height:18px;flex:none}
 .meg-t10-expense-head-icon svg{width:22px;height:22px}
 .meg-t10-expense-title{display:grid;gap:4px;min-width:0}
-.meg-t10-expense-title h2{margin:0;font-size:clamp(1.45rem,2vw,2.2rem);letter-spacing:-.045em;line-height:1.04;font-weight:850;color:#f2fffd}
+.meg-t10-expense-title h2{margin:0;font-size:clamp(1.5rem,2.25vw,2.25rem);letter-spacing:-.035em;line-height:1.1;font-weight:850;color:#f2fffd;text-shadow:0 2px 4px #001014}
 .meg-t10-expense-title small{display:flex;align-items:center;gap:12px;color:#c4e6e0;font-size:.74rem;line-height:1.4}
 .meg-t10-expense-type{display:inline-flex;align-items:center;gap:2px;border:1px solid #ff6e80;border-radius:10px;padding:5px 10px;color:#ffb8c0;background:#46202c55;font-size:.75rem;font-weight:850;letter-spacing:.03em}
 .meg-t10-expense-type svg{width:13px;height:13px}
 .meg-t10-expense-head-actions{margin-left:auto;display:flex;align-items:center;gap:9px}
-.meg-t10-expense-head-save{display:flex;align-items:center;gap:6px;min-height:40px;padding:0 14px;border:1px solid #11cdbf;border-radius:12px;background:linear-gradient(#27fff0,#0bc6be);color:#002c32;font-weight:850!important}
-.meg-t10-expense-head-save:disabled{background:#164a50;color:#a0cbca}
-.meg-t10-expense-grid{display:grid;grid-template-columns:minmax(0,1.31fr) minmax(0,.98fr) minmax(0,.96fr);min-height:0;min-width:0;gap:10px;padding:10px}
-.meg-t10-expense-panel{display:flex;flex-direction:column;min-width:0;min-height:0;gap:6px;padding:12px;border-radius:17px;border:1px solid #0c9ea0;background:linear-gradient(135deg,#023138,#001d27);box-shadow:inset 0 1px #cafffa13,inset 0 0 22px #00958d10,0 7px 16px #0004;overflow:hidden}
+.meg-t10-expense-grid{
+ display:grid;grid-template-columns:minmax(0,1.30fr) minmax(0,.88fr) minmax(0,.96fr);
+ min-height:0;min-width:0;gap:10px;padding:10px
+}
+.meg-t10-expense-financial-row{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr);gap:10px;align-items:start}
+.meg-t10-expense-date-block{display:grid;gap:5px;min-width:0}
+.meg-t10-expense-financial-row>.meg-t10-expense-dual{grid-template-columns:1fr}
+.meg-t10-expense-footer{
+ display:grid;grid-template-columns:1fr 1fr;gap:12px;
+ padding:0 12px 12px;
+}
+.meg-t10-expense-footer button{
+ display:flex;gap:9px;align-items:center;justify-content:center;
+ min-height:50px;border-radius:12px;font-size:.88rem;font-weight:850;
+ border:1px solid #1bd9c9
+}
+.meg-t10-expense-footer-back{background:#033942;color:#e5fffc}
+.meg-t10-expense-footer-save{background:linear-gradient(180deg,#37fff0,#05cfc2);color:#002b30}
+.meg-t10-expense-footer-save:disabled{background:#15505a;color:#aed4d1}
+
+.meg-t10-expense-panel{
+ display:flex;flex-direction:column;min-width:0;min-height:0;gap:8px;padding:12px;
+ border-radius:15px;border:1px solid #0c9ea0;
+ background:linear-gradient(135deg,#023138,#001d27);
+ box-shadow:inset 0 1px #cafffa13,inset 0 0 22px #00958d10,0 7px 16px #0004;
+ overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#147d7a #03272b
+}
 .meg-t10-expense-primary{background:linear-gradient(135deg,#00333a,#001d25)}
 .meg-t10-expense-secondary{background:linear-gradient(135deg,#04313b,#001b25)}
 .meg-t10-expense-panel label,.meg-t10-expense-choice legend{display:flex;align-items:center;gap:5px;margin:0;font-size:.77rem;font-weight:800;color:#f3fffe}
@@ -91,8 +137,18 @@
 .meg-t10-expense-suggestions button{display:grid;text-align:left;gap:3px;border:1px solid #145e64;border-radius:7px;padding:7px;background:#04343d;color:#fff;font-size:.78rem}
 .meg-t10-expense-suggestions small{font-size:.68rem;color:#bddfdb}
 @media(max-height:760px) and (min-width:1025px){.meg-t10-expense-header{min-height:65px;padding:7px 12px}.meg-t10-expense-grid{padding:7px;gap:7px}.meg-t10-expense-panel{padding:8px;gap:4px}.meg-t10-expense-frequent{min-height:48px}.meg-t10-expense-category{min-height:47px}.meg-t10-expense-choice{padding:5px}.meg-t10-expense-choice button{min-height:30px}.meg-t10-expense-panel :is(input,select){min-height:31px}.meg-t10-expense-summary dl>div{padding:5px 0}}
-@media(max-width:1024px){.meg-t10-expense{height:calc(100dvh - 12px);grid-template-rows:auto auto minmax(0,1fr)}.meg-t10-expense-grid{grid-template-columns:1fr;gap:0;padding:8px;min-height:0}.meg-t10-expense-panel{display:none}.meg-t10-expense-panel.is-step{display:flex;min-height:0;height:100%;justify-content:flex-start}.meg-t10-expense-mobile-nav{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:7px 9px 0}.meg-t10-expense-mobile-nav button{min-height:37px;border:1px solid #0a9597;border-radius:10px;background:#033941;color:#d5f6f1;font-size:.8rem;font-weight:800}.meg-t10-expense-mobile-nav button[aria-current=step]{background:#13e5d5;color:#002b31}.meg-t10-expense-frequent{min-height:60px}.meg-t10-expense-category{min-height:57px}.meg-t10-expense-summary dl>div{padding:5px 4px}.meg-t10-expense-panel{padding:12px}}
-@media(max-width:639px){.meg-t10-expense-backdrop{padding:0}.meg-t10-expense{height:100dvh;border:0;border-radius:0}.meg-t10-expense-header{min-height:70px;padding:8px}.meg-t10-expense-title h2{font-size:1.3rem}.meg-t10-expense-title small{font-size:.66rem;gap:5px}.meg-t10-expense-head-icon{height:38px;width:36px}.meg-t10-expense-head-save{height:38px;min-height:38px;padding:0 9px}.meg-t10-expense-head-save span{display:none}.meg-t10-expense-grid{padding:7px}.meg-t10-expense-panel{padding:9px;gap:5px}.meg-t10-expense-choice button{font-size:.65rem}.meg-t10-expense-frequent{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:45px;min-height:95px}.meg-t10-expense-category{flex-direction:row;min-height:45px;padding:4px;justify-content:center;font-size:.67rem!important}.meg-t10-expense-category span{white-space:normal}.meg-t10-category-glyph{height:17px!important;width:17px!important}.meg-t10-expense-category-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.meg-t10-expense-summary dl>div{padding:4px 2px}}
+@media(max-width:1024px){
+.meg-t10-expense-backdrop{padding:6px;background:rgba(0,15,19,.89);backdrop-filter:blur(8px)}
+.meg-shell.is-sidebar-collapsed .meg-t10-expense-backdrop{padding-left:6px}
+.meg-t10-expense{height:calc(100dvh - 12px);grid-template-rows:auto auto minmax(0,1fr) auto}
+.meg-t10-expense-financial-row{grid-template-columns:1fr}
+.meg-t10-expense-grid{grid-template-columns:1fr;gap:0;padding:8px;min-height:0}.meg-t10-expense-panel{display:none}.meg-t10-expense-panel.is-step{display:flex;min-height:0;height:100%;justify-content:flex-start}.meg-t10-expense-mobile-nav{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:7px 9px 0}.meg-t10-expense-mobile-nav button{min-height:37px;border:1px solid #0a9597;border-radius:10px;background:#033941;color:#d5f6f1;font-size:.8rem;font-weight:800}.meg-t10-expense-mobile-nav button[aria-current=step]{background:#13e5d5;color:#002b31}.meg-t10-expense-frequent{min-height:60px}.meg-t10-expense-category{min-height:57px}.meg-t10-expense-summary dl>div{padding:5px 4px}.meg-t10-expense-panel{padding:12px}}
+@media(max-width:639px){
+.meg-t10-expense-backdrop{padding:0}
+.meg-shell.is-sidebar-collapsed .meg-t10-expense-backdrop{padding-left:0}
+.meg-t10-expense-footer{grid-template-columns:1fr 1fr;gap:7px;padding:6px}
+.meg-t10-expense-footer button{min-height:43px;font-size:.73rem}
+.meg-t10-expense{height:100dvh;border:0;border-radius:0}.meg-t10-expense-header{min-height:70px;padding:8px}.meg-t10-expense-title h2{font-size:1.3rem}.meg-t10-expense-title small{font-size:.66rem;gap:5px}.meg-t10-expense-head-icon{height:38px;width:36px}.meg-t10-expense-head-save{height:38px;min-height:38px;padding:0 9px}.meg-t10-expense-head-save span{display:none}.meg-t10-expense-grid{padding:7px}.meg-t10-expense-panel{padding:9px;gap:5px}.meg-t10-expense-choice button{font-size:.65rem}.meg-t10-expense-frequent{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:45px;min-height:95px}.meg-t10-expense-category{flex-direction:row;min-height:45px;padding:4px;justify-content:center;font-size:.67rem!important}.meg-t10-expense-category span{white-space:normal}.meg-t10-category-glyph{height:17px!important;width:17px!important}.meg-t10-expense-category-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.meg-t10-expense-summary dl>div{padding:4px 2px}}
 
 /* Etapa 10: modalidade e seleção de cartão identificável. */
 .meg-t10-expense-modality{margin:3px 0 2px}

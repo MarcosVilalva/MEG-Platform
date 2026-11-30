@@ -241,7 +241,6 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
     {!isEdit&&<button type="button" className="meg-t10-expense-head-icon" aria-label="Voltar à escolha do tipo" onClick={onBack}><Icon name="chevronLeft"/></button>}
     <span className="meg-t10-expense-title"><h2 id={formId+'title'}>{isEdit?'Editar lançamento':'Novo lançamento'}</h2><small><span className="meg-t10-expense-type"><Icon name="chevronDown"/> DESPESA</span> {isEdit?'Revise os dados do lançamento.':'Registre sua movimentação com segurança.'}</small></span>
     <span className="meg-t10-expense-head-actions">
-     <button type="button" className="meg-t10-expense-head-save" aria-label={isEdit?'Salvar alterações':'Salvar lançamento'} title={readOnlyRealData?'Somente leitura: salvamento indisponível':isEdit?'Salvar alterações no QA isolado':'Salvar lançamento'} disabled={!canSave} onClick={()=>onRequestSave?.({...draft,amountInput:requestedAmount??''})}><Icon name="plus"/> <span>{isEdit?'Salvar alterações':'Salvar'}</span></button>
      <button type="button" className="meg-t10-expense-head-icon" aria-label={isEdit?'Fechar edição':'Fechar formulário'} title={isEdit?'Descartar alterações e fechar':undefined} onClick={onBack}>{isEdit?<EditCloseGlyph/>:'×'}</button>
     </span>
    </header>
@@ -258,6 +257,14 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
       <strong className="meg-t10-expense-suggestions-title"><Icon name="list"/> Histórico relacionado</strong>
       {suggestions.slice(0,3).map(s=><button type="button" key={s.sourceEventId} role="option" aria-selected={false} onClick={()=>selectSuggestion(s)}>{s.description}<small>{s.categoryName??'Categoria indisponível'} · Sem copiar valor ou data</small></button>)}
      </div>}
+     <label htmlFor={formId+'category'}><Icon name="list"/> Categoria *</label>
+     <select id={formId+'category'} value={draft.categoryId} disabled={historicalRestricted} onChange={e=>chooseCategory(e.target.value)}>
+      <option value="">SELECIONE UMA CATEGORIA</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+     </select>
+     <div className="meg-t10-expense-frequent" aria-label="Categorias usadas com maior frequência">
+      {frequent.map(c=><button key={c.id} type="button" className="meg-t10-expense-category" aria-pressed={draft.categoryId===c.id} disabled={historicalRestricted} onClick={()=>chooseCategory(c.id)}><CategoryGlyph name={c.name}/><span>{c.name}</span></button>)}
+      {categories.length>5&&<button type="button" className="meg-t10-expense-category" aria-label="Mais categorias" disabled={historicalRestricted} onClick={()=>setCategoryPicker(true)}><Icon name="menu"/><span>Mais</span></button>}
+     </div>
      <fieldset className="meg-t10-expense-choice meg-t10-expense-modality"><legend>Modalidade de pagamento *</legend>
       <button type="button" aria-pressed={!isCredit} disabled={historicalRestricted} onClick={()=>chooseModality('cash')}><Icon name="card"/> À vista</button>
       <button type="button" aria-pressed={isCredit} disabled={historicalRestricted} onClick={()=>chooseModality('credit')}><Icon name="card"/> Crédito</button>
@@ -270,6 +277,16 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
       </div>
      </div>}
 
+     {showSettlementAccount&&<div className="meg-t10-expense-settlement-account">
+      <label htmlFor={formId+'account'}><Icon name="card"/> Conta de saída do recurso *</label>
+      <select id={formId+'account'} value={draft.accountId} disabled={historicalRestricted} onChange={e=>patch('accountId',e.target.value)}><option value="">SELECIONE A CONTA</option>{accounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select>
+      {accounts.length===1&&<small>Conta monetária única preenchida automaticamente.</small>}
+      {accounts.length===0&&<small role="status">Nenhuma conta monetária ativa disponível.</small>}
+     </div>}
+    </section>
+    <section className={'meg-t10-expense-panel meg-t10-expense-secondary'+(mobileStep==='payment'?' is-step':'')} aria-label="Dados de pagamento">
+     <div className="meg-t10-expense-financial-row">
+      <div className="meg-t10-expense-date-block">
      <label htmlFor={formId+'date'}><Icon name="calendar"/> Data do lançamento *</label>
      <div className="meg-t10-expense-date-entry">
       <input id={formId+'date'} type="text" inputMode="numeric" autoComplete="off" maxLength={10} placeholder="DD/MM/AAAA" value={dateText} disabled={historicalRestricted} aria-invalid={dateError} aria-describedby={formId+'datehint'} onChange={e=>{setDateText(formatEntryDateTyping(e.target.value));patch('date','');setDateError(false);}} onBlur={completeDate}/>
@@ -279,37 +296,19 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
       </div>
      </div>
      <small className="meg-t10-expense-date-hint" id={formId+'datehint'}>{dateError?'Data inválida. Confira dia, mês e ano.':'Digite dia/mês e pressione Tab para completar o ano.'}</small>
-     <label htmlFor={formId+'category'}><Icon name="list"/> Categoria *</label>
-     <select id={formId+'category'} value={draft.categoryId} disabled={historicalRestricted} onChange={e=>chooseCategory(e.target.value)}>
-      <option value="">SELECIONE UMA CATEGORIA</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
-     </select>
-     <div className="meg-t10-expense-frequent" aria-label="Categorias usadas com maior frequência">
-      {frequent.map(c=><button key={c.id} type="button" className="meg-t10-expense-category" aria-pressed={draft.categoryId===c.id} disabled={historicalRestricted} onClick={()=>chooseCategory(c.id)}><CategoryGlyph name={c.name}/><span>{c.name}</span></button>)}
-      {categories.length>5&&<button type="button" className="meg-t10-expense-category" aria-label="Mais categorias" disabled={historicalRestricted} onClick={()=>setCategoryPicker(true)}><Icon name="menu"/><span>Mais</span></button>}
-     </div>
-     <div className="meg-t10-expense-notes">
-      <button type="button" className="meg-t10-expense-expand" aria-expanded={notesOpen} onClick={()=>setNotesOpen(o=>!o)}><Icon name="list"/> Observações (opcional) <Icon name="chevronDown"/></button>
-      {notesOpen&&<textarea id={formId+'notes'} aria-label="Observações (opcional)" value={draft.notes} maxLength={1000} onChange={e=>patch('notes',normalizeFinancialTextInput(e.target.value))} placeholder="OBSERVAÇÕES ADICIONAIS"/>}
-     </div>
-    </section>
-    <section className={'meg-t10-expense-panel meg-t10-expense-secondary'+(mobileStep==='payment'?' is-step':'')} aria-label="Dados de pagamento">
+      </div>
      <div className="meg-t10-expense-dual">
       <div><label htmlFor={formId+'amount'}><Icon name="card"/> Valor (R$) *</label>
        <div className="meg-t10-expense-money"><button type="button" aria-label="Alternar sinal para estorno" disabled={historicalRestricted} aria-pressed={money.negative} title="Estorno / valor negativo" onClick={()=>changeMoney(brlToggleSign(money))}>±</button>
         <input id={formId+'amount'} type="text" inputMode="numeric" autoComplete="off" aria-label="Valor *" disabled={historicalRestricted&&draft.requestedStatus!=="paid"} value={brlFormatted(money)} onKeyDown={moneyKeys} onPaste={moneyPaste} onChange={e=>changeMoney(brlFromPasted(e.target.value))}/></div>
       </div>
      </div>
+     </div>
      <div className="meg-t10-expense-money-note" role="status">{isRefund?'ESTORNO / VALOR NEGATIVO': 'DIGITE OS CENTAVOS, SEM VÍRGULA'}</div>
      <fieldset className="meg-t10-expense-choice meg-t10-expense-status"><legend>Status solicitado *</legend>
       <button type="button" aria-pressed={draft.requestedStatus==='paid'} disabled={isCredit||historicalRestricted} onClick={()=>chooseStatus('paid')}><Icon name="card"/> Paga</button>
       <button type="button" aria-pressed={draft.requestedStatus==='planned'} disabled={isCredit||historicalRestricted} onClick={()=>chooseStatus('planned')}><Icon name="clock"/> Pendente</button>
      </fieldset>
-     {showSettlementAccount&&<div className="meg-t10-expense-settlement-account">
-      <label htmlFor={formId+'account'}><Icon name="card"/> Conta de saída do recurso *</label>
-      <select id={formId+'account'} value={draft.accountId} disabled={historicalRestricted} onChange={e=>patch('accountId',e.target.value)}><option value="">SELECIONE A CONTA</option>{accounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select>
-      {accounts.length===1&&<small>Conta monetária única preenchida automaticamente.</small>}
-      {accounts.length===0&&<small role="status">Nenhuma conta monetária ativa disponível.</small>}
-     </div>}
      {isCredit&&<div className="meg-t10-expense-credit"><div className="meg-t10-expense-credit-title"><Icon name="card"/> Cartão de crédito</div>
       <div className="meg-t10-expense-credit-fields">
        <div><label htmlFor={formId+'card'}>Cartão</label><select id={formId+'card'} value={draft.creditCardId} disabled={historicalRestricted} onChange={e=>patch('creditCardId',e.target.value)}><option value="">SELECIONE</option>{cards.map(c=><option key={c.id} value={c.id}>{c.name}{c.lastFour?' • '+c.lastFour:''}</option>)}</select></div>
@@ -321,6 +320,10 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
       </div>}
       <button type="button" className="meg-t10-expense-schedule-button" onClick={()=>setParcelModal(true)}><Icon name="calendar"/> Mostrar parcelamento <Icon name="chevronRight"/></button>
      </div>}
+     <div className="meg-t10-expense-notes">
+      <button type="button" className="meg-t10-expense-expand" aria-expanded={notesOpen} onClick={()=>setNotesOpen(o=>!o)}><Icon name="list"/> Observações (opcional) <Icon name="chevronDown"/></button>
+      {notesOpen&&<textarea id={formId+'notes'} aria-label="Observações (opcional)" value={draft.notes} maxLength={1000} onChange={e=>patch('notes',normalizeFinancialTextInput(e.target.value))} placeholder="OBSERVAÇÕES ADICIONAIS"/>}
+     </div>
      {!isCredit&&<div className="meg-t10-expense-payment-context" aria-live="polite">
       <strong><Icon name="list"/> Conta e baixa</strong>
       <p>{draft.requestedStatus==='planned'?'A conta será informada na baixa da pendência.':selectedAccount?'Conta selecionada: '+selectedAccount.name+(readOnlyRealData?'. Saldo não consultado neste formulário.':'. Saldo não consultado nesta prévia.'):'Selecione uma conta monetária ativa para a saída do recurso.'}</p>
@@ -347,6 +350,15 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
      <div className="meg-t10-expense-summary-footer"><Icon name="gift"/> {historicalRestricted?'Homologação local isolada. Campos protegidos não serão alterados.':readOnlyRealData?'Dados reais consultados. Gravações financeiras indisponíveis.':'Prévia fictícia, sem operações financeiras.'}</div>
     </aside>
    </div>
+   <footer className="meg-t10-expense-footer">
+    <button type="button" className="meg-t10-expense-footer-back" onClick={onBack}><Icon name="chevronLeft"/> Voltar</button>
+    <button type="button" className="meg-t10-expense-footer-save"
+     aria-label={isEdit?'Salvar alterações':'Salvar lançamento'}
+     title={readOnlyRealData?'Somente leitura: salvamento indisponível':isEdit?'Salvar alterações no QA isolado':'Salvar lançamento'}
+     disabled={!canSave} onClick={()=>onRequestSave?.({...draft,amountInput:requestedAmount??''})}>
+     <Icon name="plus"/> {isEdit?'Salvar alterações':'Salvar lançamento'}
+    </button>
+   </footer>
    {categoryPicker&&<div className="meg-t10-expense-suboverlay"><section className="meg-t10-expense-subdialog" role="dialog" aria-modal="true" aria-label="Todas as categorias">
     <header><h3>Selecionar categoria</h3><button type="button" aria-label="Fechar categorias" onClick={()=>setCategoryPicker(false)}>×</button></header>
     <div className="meg-t10-expense-category-grid">{categories.slice(categoryPage*12,(categoryPage+1)*12).map(c=><button key={c.id} type="button" aria-pressed={draft.categoryId===c.id} onClick={()=>chooseCategory(c.id)}><CategoryGlyph name={c.name}/>{c.name}</button>)}</div>
