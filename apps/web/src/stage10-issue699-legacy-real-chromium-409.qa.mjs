@@ -17,7 +17,8 @@ import { build } from 'esbuild';
 
 assert.equal(process.env.NODE_ENV, 'test', 'G699_BROWSER_QA_ONLY');
 assert.equal(process.env.MEG_STAGE10_ISOLATED_PG, '1', 'G699_NO_REAL_DATABASE');
-assert.ok(process.cwd().startsWith('/work/'), 'G699_QA_WORKTREE_REQUIRED');
+assert.ok(process.cwd().startsWith('/work/') || process.cwd().startsWith('/home/runner/work/'),
+  'G699_QA_WORKTREE_REQUIRED');
 assert.equal(process.env.G699_LEGACY_BROWSER_QA_ONLY, '1', 'G699_EXPLICIT_QA_APPROVAL_FLAG');
 
 const key = 'meg-financas-state-v4-paid-fixes';

@@ -1,0 +1,84 @@
+name: MEG Stage10 G699 legacy Web 409 Chromium QA
+
+on:
+  push:
+    branches: [stage10/issue699-idempotency-v1-android-qa-20261130]
+    paths:
+      - '.github/workflows/meg-stage10-issue699-legacy-web-chromium-qa.yml'
+      - 'apps/web/src/instant-persistence.js'
+      - 'apps/web/src/durable-outbox-store.js'
+      - 'apps/web/src/durable-outbox-store.d.ts'
+      - 'apps/web/src/cloud-outbox-conflict-policy.js'
+      - 'apps/web/src/stage10-frozen-legacy-409-harness.test.js'
+      - 'apps/web/src/stage10-issue699-real-outbox-flow.test.mjs'
+      - 'apps/web/src/stage10-issue699-legacy-real-chromium-409.qa.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-legacy-web-chromium:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      NODE_ENV: test
+      MEG_STAGE10_ISOLATED_PG: '1'
+      G699_LEGACY_BROWSER_QA_ONLY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Refuse production, main, credentials, or unrelated events
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'MarcosVilalva/MEG-Platform'
+          test "$GITHUB_REF" = 'refs/heads/stage10/issue699-idempotency-v1-android-qa-20261130'
+          test "$GITHUB_EVENT_NAME" = 'push'
+          test "$NODE_ENV" = 'test'
+          test "$MEG_STAGE10_ISOLATED_PG" = '1'
+          test "$G699_LEGACY_BROWSER_QA_ONLY" = '1'
+          test -z "${DATABASE_URL:-}"
+          test -z "${SUPABASE_SERVICE_ROLE_KEY:-}"
+          echo 'G699_LEGACY_CI_QA_BRANCH_AND_NO_DATABASE_CONNECTION=PASS'
+
+      - name: Install locked project dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          echo 'G699_LEGACY_CI_NPM_CI=PASS'
+
+      - name: Verify no-IndexedDB failure mode and frozen 409 contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          node apps/web/src/stage10-issue699-real-outbox-flow.test.mjs
+          node apps/web/src/stage10-frozen-legacy-409-harness.test.js
+          echo 'G699_LEGACY_CI_SYNTHETIC_NEGATIVE_CONTRACT=PASS'
+
+      - name: Install dedicated Chromium QA dependency without changing lockfiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.65.1
+          npx playwright install --with-deps chromium
+          echo 'G699_LEGACY_CI_CHROMIUM_INSTALLED=PASS'
+
+      - name: Verify permanent 409 durable marker in native Chromium IndexedDB
+        shell: bash
+        run: |
+          set -euo pipefail
+          node apps/web/src/stage10-issue699-legacy-real-chromium-409.qa.mjs
+          echo 'G699_LEGACY_CHROMIUM_REAL_INDEXEDDB_CI_GATE=PASS'
+
+      - name: Build Web candidate, not a visual approval
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --workspace apps/web run build
+          echo 'G699_LEGACY_WEB_BUILD_QA=PASS'
+          echo 'G699_STAGE10_VISUAL_APPROVAL=NOT_GRANTED'
