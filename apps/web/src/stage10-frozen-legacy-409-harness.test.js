@@ -267,7 +267,7 @@ console.log('MEG_STAGE10_POST_COMMIT_LOST_RESPONSE_NO_DUPLICATE=PASS');
 
 function repeatedSameIntentKeepsOperationId() {
   const start = source.indexOf('function persistOutbox(operations) {');
-  const stop = source.indexOf('\n\n// Somente o marcador', start);
+  const stop = source.indexOf('\n\n// O marcador contem somente identidade', start);
   assert.ok(start > 0 && stop > start, 'Extrair função de persistência da fonte versionada.');
   let record = {
     generation: 0, operationId: '', upserts: [], deletes: [], activities: [], updatedAt: null,

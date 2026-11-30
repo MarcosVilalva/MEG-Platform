@@ -23,10 +23,12 @@ import {
 } from './durable-outbox-core.js';
 import {
   deleteDurableOutboxIfGeneration,
+  deleteDurableOutboxIfIdentity,
   protectDurableOutbox,
   readDurableOutbox,
+  readDurableOutboxStrict,
 } from './durable-outbox-store.js';
-import { decideLegacyOutboxRejection, protectedOutboxConflict } from './cloud-outbox-conflict-policy.js';
+import { decideLegacyOutboxRejection } from './cloud-outbox-conflict-policy.js';
 import './activity-history.js';
 
 const STATE_KEY = 'meg-financas-state-v4-paid-fixes';
@@ -35,6 +37,7 @@ const ACCESS_KEY = 'meg-access-token';
 const OUTBOX_KEY = 'meg-cloud-transaction-outbox-v1';
 const OUTBOX_RECOVERY_KEY = 'meg-cloud-transaction-outbox-recovery-v1';
 const OUTBOX_CONFLICT_KEY = 'meg-cloud-transaction-outbox-conflict-v1';
+const OUTBOX_CONFLICT_KIND = 'transactions-conflict';
 const STATE_OUTBOX_KEY = 'meg-cloud-state-properties-outbox-v1';
 const STATE_OUTBOX_CONFLICT_KEY = 'meg-cloud-state-properties-outbox-conflict-v1';
 const STATE_OUTBOX_CONFLICT_KIND = 'state-properties-conflict';
@@ -242,10 +245,13 @@ async function protectOutbox(kind, value) {
 
 async function initializeDurableOutboxes() {
   try {
-    const [durableTransactions, durableState, durableStateConflict] = await Promise.all([
+    const [durableTransactions, durableState, durableStateConflict, durableConflictInspection] = await Promise.all([
       readDurableOutbox('transactions'),
       readDurableOutbox('state-properties'),
       readDurableOutbox(STATE_OUTBOX_CONFLICT_KIND),
+      readDurableOutboxStrict(OUTBOX_CONFLICT_KIND)
+        .then(value => ({ available: true, value }))
+        .catch(() => ({ available: false, value: null })),
     ]);
     const transactions = reconcileTransactionOutboxes(readOutbox(), durableTransactions);
     const state = reconcileStateOutboxes(readStateOutbox(), durableState);
@@ -256,6 +262,44 @@ async function initializeDurableOutboxes() {
     if (hasStateOutbox(state)) {
       localStorage.setItem(STATE_OUTBOX_KEY, JSON.stringify(state));
       await protectOutbox('state-properties', state);
+    }
+    // O bloqueio de uma recusa definitiva precisa sobreviver ao mesmo reinicio
+    // que reidrata o outbox financeiro. Nunca escolher entre copias divergentes.
+    const transactionLocalRaw = localStorage.getItem(OUTBOX_CONFLICT_KEY);
+    const transactionLocalConflict = parseJson(transactionLocalRaw);
+    // Uma falha de leitura nao equivale a ausencia de marcador.
+    // Impedir novos reenvios ate que uma reinicializacao verifique a identidade.
+    if (!durableConflictInspection.available) {
+      unpersistedOutboxConflict = {
+        code: 'TRANSACTION_CONFLICT_DURABLE_UNAVAILABLE',
+        operationId: transactions.operationId, generation: transactions.generation,
+      };
+    } else {
+      const durableConflict = durableConflictInspection.value;
+      if (durableConflict !== null) {
+        if (transactionLocalRaw === null) {
+          localStorage.setItem(OUTBOX_CONFLICT_KEY, JSON.stringify(durableConflict));
+        } else if (!sameValue(transactionLocalConflict, durableConflict)) {
+          unpersistedOutboxConflict = {
+            code: 'TRANSACTION_CONFLICT_STORES_DIVERGED',
+            operationId: transactions.operationId, generation: transactions.generation,
+          };
+        }
+      } else if (transactionLocalRaw !== null) {
+        // Marcador local antigo: exigir persistencia e readback antes de liberar
+        // qualquer acesso ao writer. A identidade e validada por readOutboxConflict.
+        const marker = readOutboxConflict(transactions);
+        if (marker && marker.code !== 'TRANSACTION_CONFLICT_MARKER_INVALID') {
+          const protectedCopy = await protectOutbox(OUTBOX_CONFLICT_KIND, transactionLocalConflict);
+          const copied = await readDurableOutbox(OUTBOX_CONFLICT_KIND);
+          if (!protectedCopy.protected || !sameValue(copied, transactionLocalConflict)) {
+            unpersistedOutboxConflict = {
+              code: 'TRANSACTION_CONFLICT_DURABLE_UNAVAILABLE',
+              operationId: transactions.operationId, generation: transactions.generation,
+            };
+          }
+        }
+      }
     }
     // Nunca recuperar o outbox duravel sem recuperar tambem a recusa definitiva.
     const localRaw = localStorage.getItem(STATE_OUTBOX_CONFLICT_KEY);
@@ -342,29 +386,62 @@ function persistOutbox(operations) {
 }
 
 
-// Somente o marcador e persistido, nunca valores ou dados financeiros.
+// O marcador contem somente identidade e erro, nunca valores financeiros.
 function readOutboxConflict(pending = readOutbox()) {
-  const stored = parseJson(globalThis.localStorage?.getItem?.(OUTBOX_CONFLICT_KEY));
-  const marker = stored || unpersistedOutboxConflict;
-  return protectedOutboxConflict(pending, marker) ? marker : null;
+  let raw;
+  try { raw = globalThis.localStorage?.getItem?.(OUTBOX_CONFLICT_KEY) ?? null; }
+  catch { return { code: 'TRANSACTION_CONFLICT_STORAGE_UNAVAILABLE' }; }
+  const marker = unpersistedOutboxConflict || (raw === null ? null : parseJson(raw));
+  if (raw !== null && !marker) return { code: 'TRANSACTION_CONFLICT_MARKER_INVALID' };
+  if (!marker) return null;
+  if (typeof marker !== 'object' || Array.isArray(marker)
+    || typeof marker.code !== 'string' || !marker.code
+    || typeof marker.operationId !== 'string' || !marker.operationId
+    || !Number.isSafeInteger(marker.generation) || marker.generation < 1) {
+    return { code: 'TRANSACTION_CONFLICT_MARKER_INVALID' };
+  }
+  if (!hasTransactionOperations(pending)
+    || marker.operationId !== pending.operationId
+    || marker.generation !== pending.generation) {
+    return { code: 'TRANSACTION_CONFLICT_IDENTITY_MISMATCH' };
+  }
+  return marker;
 }
 
-function clearOutboxConflict() {
+// Somente a acao manual de tentar novamente pode retirar o bloqueio;
+// a copia duravel da mesma identidade deve ser removida PRIMEIRO.
+async function clearOutboxConflict(pending) {
+  const marker = readOutboxConflict(pending);
+  if (!marker) return;
+  // Marcadores de falha interna ou copias divergentes exigem saneamento
+  // canonico; o retry manual nao pode apagar provas de identidade divergente.
+  if (marker.code.startsWith('TRANSACTION_CONFLICT_')) {
+    throw new Error(marker.code);
+  }
+  if (marker.operationId !== pending.operationId || marker.generation !== pending.generation) {
+    throw new Error('TRANSACTION_CONFLICT_IDENTITY_MISMATCH');
+  }
+  const deleted = await deleteDurableOutboxIfIdentity(
+    OUTBOX_CONFLICT_KIND, pending.operationId, pending.generation,
+  );
+  if (!deleted) throw new Error('TRANSACTION_CONFLICT_DURABLE_CLEAR_UNCONFIRMED');
+  localStorage.removeItem(OUTBOX_CONFLICT_KEY);
   unpersistedOutboxConflict = null;
-  try { globalThis.localStorage?.removeItem?.(OUTBOX_CONFLICT_KEY); } catch {}
 }
 
 function parkedOutboxMessage(code = '') {
   return 'A base recusou esta operacao (' + code + '). O lancamento permanece protegido neste aparelho. A sincronizacao automatica foi suspensa; e necessaria resolucao antes de reenviar.';
 }
 
-function parkOutboxConflict(pending, code) {
+async function parkOutboxConflict(pending, code) {
   const marker = {
     generation: pending.generation, operationId: pending.operationId,
     code, detectedAt: new Date().toISOString(),
   };
+  // Publicar o bloqueio ANTES de qualquer await: timers e callbacks nao
+  // podem reenviar a operacao enquanto IndexedDB faz o commit.
   unpersistedOutboxConflict = marker;
-  try { globalThis.localStorage?.setItem?.(OUTBOX_CONFLICT_KEY, JSON.stringify(marker)); } catch {}
+  localStorage.setItem(OUTBOX_CONFLICT_KEY, JSON.stringify(marker));
   setSyncStatus('Sincronizacao bloqueada por conflito financeiro. Dados locais protegidos.');
   showPersistenceBlocker(parkedOutboxMessage(code));
   window.MEG_APP?.showToast?.('Sincronizacao requer revisao',
@@ -372,6 +449,11 @@ function parkOutboxConflict(pending, code) {
   try { window.dispatchEvent(new CustomEvent('meg:cloud-sync-needs-resolution', {
     detail: { code, generation: pending.generation },
   })); } catch {}
+  const saved = await protectOutbox(OUTBOX_CONFLICT_KIND, marker);
+  const readback = await readDurableOutbox(OUTBOX_CONFLICT_KIND);
+  if (!saved.protected || !sameValue(readback, marker)) {
+    throw new Error('TRANSACTION_CONFLICT_DURABLE_NOT_CONFIRMED');
+  }
 }
 
 function ensureOutboxOperationId(value) {
@@ -385,8 +467,8 @@ function ensureOutboxOperationId(value) {
 function clearOutboxIfGeneration(generation) {
   const latest = readOutbox();
   if (latest.generation !== generation) return false;
+  if (readOutboxConflict(latest)) return false;
   localStorage.removeItem(OUTBOX_KEY);
-  clearOutboxConflict();
   enqueueDurableWrite(() => deleteDurableOutboxIfGeneration('transactions', generation));
   if (!pendingImmediateState && !immediateSaveRunning && !hasStateOutbox()) hidePersistenceBlocker();
   return true;
@@ -538,7 +620,7 @@ async function ensureOutboxConfirmed() {
         ? await response.json().catch(() => null) : null;
       const decision = decideLegacyOutboxRejection(response.status, rejected);
       if (decision.action === 'manual-resolution-required') {
-        parkOutboxConflict(pending, decision.code);
+        await parkOutboxConflict(pending, decision.code);
         return false;
       }
       if (response.status === 409) continue;
@@ -812,7 +894,7 @@ function installStorageBridge() {
     conflict: () => safeClone(readOutboxConflict()),
     async retryBlocked() {
       if (!readOutboxConflict()) return false;
-      clearOutboxConflict();
+      await clearOutboxConflict(readOutbox());
       await flushImmediateSave();
       return !hasTransactionOperations(readOutbox()) && !hasStateOutbox();
     },

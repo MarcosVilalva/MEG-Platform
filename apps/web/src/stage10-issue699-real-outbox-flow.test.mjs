@@ -1,6 +1,8 @@
 /**
- * #699 | Testa o bundle REAL de instant-persistence.js, iniciado por
- * Storage.prototype.setItem, sem extrair/copiar ensureOutboxConfirmed().
+ * #699 | Contrato negativo sem IndexedDB. O bundle real deve falhar fechado,
+ * protegendo a outbox e impedindo que rede aparentemente disponível cause
+ * reenvio sem comprovante durável. O sucesso com IndexedDB nativo é coberto
+ * por stage10-issue699-legacy-real-chromium-409.qa.mjs.
  * Rede e DOM ficticios, sem Android, PG17 ou ambientes protegidos.
  */
 import assert from 'node:assert/strict';
@@ -95,21 +97,20 @@ async function settle(){
 await settle();
 const pending=root.MEG_INSTANT_PERSISTENCE.outbox();
 assert.equal(pending.upserts.length,1,'REAL_STORAGE_WRITE_NOT_CAPTURED');
-assert.equal(sent.length,1,'REAL_ENSURE_OUTBOX_NOT_INVOKED');
+assert.equal(sent.length,0,'MUST_NOT_SEND_WITHOUT_DURABLE_STORAGE');
 assert.equal(confirmations.length,0,'UNCONFIRMED_REVISION_ACCEPTED');
-assert.equal(localStorage.getItem(revisionKey),'1','LOCAL_REVISION_ADVANCED_ON_FAILURE');
-assert.equal(root.MEG_INSTANT_PERSISTENCE.pending(),true,'OUTBOX_LOST_ON_FAILURE');
-console.log('ISSUE699_REAL_STORAGE_TO_ENSURE_OUTBOX_FAILURE=PASS');
-console.log('ISSUE699_REAL_OUTBOX_RETAINED_ON_RESPONSE_FAILURE=PASS');
-console.log('ISSUE699_REAL_ACCEPT_CONFIRMED_BLOCKED=PASS');
+assert.equal(localStorage.getItem(revisionKey),'1','LOCAL_REVISION_ADVANCED_WITHOUT_IDB');
+assert.equal(root.MEG_INSTANT_PERSISTENCE.pending(),true,'OUTBOX_LOST_WITHOUT_IDB');
+assert.match(root.MEG_INSTANT_PERSISTENCE.conflict()?.code||'',
+  /^TRANSACTION_CONFLICT_/, 'NO_IDB_MUST_FAIL_CLOSED');
+console.log('G699_LEGACY_NO_INDEXEDDB_OUTBOX_PRESERVED=PASS');
+console.log('G699_LEGACY_NO_INDEXEDDB_ZERO_NETWORK_WRITES=PASS');
 failure=false;
 for(const callback of listenersFor('online'))callback();
 await settle();
-assert.deepEqual(sent,[pending.operationId,pending.operationId],'RETRY_USED_DIFFERENT_OPERATION_ID');
-assert.equal(confirmations.length,1,'SUCCESS_CONFIRMATION_NOT_EXACTLY_ONCE');
-assert.equal(confirmations[0].revision,2,'CONFIRMED_REVISION_INCORRECT');
-assert.equal(localStorage.getItem(revisionKey),'2','LOCAL_REVISION_NOT_CONFIRMED');
-assert.equal(root.MEG_INSTANT_PERSISTENCE.outbox().upserts.length,0,'OUTBOX_NOT_CLEARED');
-console.log('ISSUE699_REAL_RETRY_SAME_OPERATION_ID=PASS');
-console.log('ISSUE699_REAL_REVISION_ADVANCED_ONLY_AFTER_RECEIPT=PASS');
-console.log('ISSUE699_REAL_APPLICATION_GUARD_END_TO_END=PASS');
+assert.equal(sent.length,0,'ONLINE_EVENT_MUST_NOT_BYPASS_DURABLE_GATE');
+assert.equal(confirmations.length,0,'NO_FALSE_CONFIRMED_AFTER_ONLINE');
+assert.equal(localStorage.getItem(revisionKey),'1','NO_REVISION_ADVANCE');
+assert.equal(root.MEG_INSTANT_PERSISTENCE.outbox().operationId,pending.operationId,
+  'IDEMPOTENCY_ID_MUST_REMAIN_ON_BLOCK');
+console.log('G699_LEGACY_NO_INDEXEDDB_ONLINE_RETRY_FAIL_CLOSED=PASS');

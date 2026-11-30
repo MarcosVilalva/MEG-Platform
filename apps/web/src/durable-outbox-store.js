@@ -49,6 +49,26 @@ export async function protectDurableOutbox(kind, payload) {
   });
 }
 
+export async function deleteDurableOutboxIfIdentity(kind, operationId, generation) {
+  const database = await openDatabase();
+  if (!database) return false;
+  return new Promise((resolve) => {
+    let removed = false;
+    const transaction = database.transaction(STORE_NAME, 'readwrite');
+    const store = transaction.objectStore(STORE_NAME);
+    const request = store.get(kind);
+    request.onsuccess = () => {
+      if (request.result?.payload?.operationId !== operationId
+        || request.result?.payload?.generation !== generation) return;
+      store.delete(kind);
+      removed = true;
+    };
+    transaction.oncomplete = () => { database.close(); resolve(removed); };
+    transaction.onerror = () => { database.close(); resolve(false); };
+    transaction.onabort = transaction.onerror;
+  });
+}
+
 export async function deleteDurableOutboxIfGeneration(kind, generation) {
   const database = await openDatabase();
   if (!database) return false;
