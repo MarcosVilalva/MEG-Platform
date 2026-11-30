@@ -207,12 +207,20 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
  },[showSettlementAccount,accounts,draft.accountId]);
  function selectSuggestion(s:(typeof suggestions)[number]){
   const categoryId=categories.some(x=>x.id===s.categoryId)?s.categoryId??'':'';
-  // Uma sugestão histórica não define conta de baixa: apenas uma conta ativa autoriza autopreenchimento.
-  const accountId=accounts.length===1?accounts[0].id:'';
+  // Regra consolidada 8: a seleção recupera a conta histórica SOMENTE
+  // se ela continua ativa e autorizada no catálogo deste workspace.
+  // Nunca escolher arbitrariamente outra conta ao haver várias opções.
+  const accountId=accounts.find(x=>x.id===s.accountId)?.id??'';
   const matchedMethod=methods.find(x=>x.id===s.paymentMethodId);
   const modality=matchedMethod?.kind==='credit'?'credit':'cash';
   const paymentMethodId=modality==='cash'&&matchedMethod?.kind==='ordinary'?matchedMethod.id:'';
-  setDraft(old=>({...old,description:normalizeFinancialTextInput(s.description),categoryId,accountId:modality==='cash'?accountId:'',paymentMethodId,modality,requestedStatus:modality==='credit'?'planned':'paid',creditCardId:'',installmentsInput:'1'}));
+  // Pendente é uma escolha explícita: autocomplete não autoriza baixa.
+  // A conta de saída só deve ser escolhida quando a despesa estiver paga.
+  setDraft(old=>({...old,description:normalizeFinancialTextInput(s.description),categoryId,
+   accountId:modality==='cash'&&old.requestedStatus==='paid'?accountId:'',
+   paymentMethodId,modality,
+   requestedStatus:modality==='credit'?'planned':old.requestedStatus,
+   creditCardId:'',installmentsInput:'1'}));
   setSuggestionsOpen(false);
  }
  function changeMoney(next:BRLInput){

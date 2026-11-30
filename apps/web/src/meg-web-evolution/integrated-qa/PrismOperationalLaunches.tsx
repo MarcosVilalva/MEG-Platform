@@ -200,7 +200,9 @@ export default function PrismOperationalLaunches({
      ||gate.protocol!=='meg-stage10-qa-transactional-mirror-v1')
      throw new Error('STAGE10_QA_GATE_NAO_AUTORIZADO');
    const saved=await financeClient.updateStage10QaMonetaryExpense(editId,{
-     ...payload,status:payload.status as 'planned'|'paid',
+     description:payload.description,date:payload.date,status:payload.status,
+     amount:payload.amount,accountId:payload.accountId,
+     categoryId:payload.categoryId,paymentMethodId:payload.paymentMethodId,
      notes:payload.notes??'',expectedUpdatedAt:current.updatedAt,
      expectedRevision:gate.revision,operationId:lastEditRef.current.operationId,
    });
@@ -286,12 +288,30 @@ export default function PrismOperationalLaunches({
   const term=query.trim();
   if(term.length<2)return [];
   if(term.length>120)throw new Error('A descrição da pesquisa excedeu o limite autorizado.');
-  const read=await readAuthorizedHistory(
-   (page,pageSize,requestSignal)=>financeClient.listEvents(page,pageSize,term,requestSignal),
+  // PostgreSQL in a C locale may not case-fold accented letters in ILIKE.
+  // Read the same authenticated endpoint with both letter cases, then apply
+  // the existing locale-aware canonical matcher. Never use partial results.
+  const cases=[...new Set([term.toLocaleUpperCase('pt-BR'),term.toLocaleLowerCase('pt-BR')])];
+  const reads=await Promise.all(cases.map(variant=>readAuthorizedHistory(
+   (page,pageSize,requestSignal)=>financeClient.listEvents(page,pageSize,variant,requestSignal),
    signal,
+  )));
+  const merged=reads.flat();
+  const matched=suggestionsFromCanonicalHistory(
+   {kind:'complete',protocol:'financial-history-v1',items:merged},term,5,
   );
+  if(matched.length)return matched;
+  // Mixed-case historical accents may not match either database case.
+  // Fallback only to the bounded, consistent authenticated snapshot.
+  // The server refuses unbounded snapshots; never show incomplete guesses.
+  const snapshot=await financeClient.getHistorySnapshot(signal);
+  if(snapshot.kind!=='complete'||snapshot.protocol!=='financial-history-v1'
+    ||snapshot.consistency!=='repeatable-read'||snapshot.total>5000
+    ||snapshot.items.length!==snapshot.total){
+    throw new Error('AUTOCOMPLETE_HISTORY_SNAPSHOT_REQUIRED');
+  }
   return suggestionsFromCanonicalHistory(
-   {kind:'complete',protocol:'financial-history-v1',items:read},term,5,
+   {kind:'complete',protocol:'financial-history-v1',items:snapshot.items},term,5,
   );
  },[]);
  const editDraft=useMemo(()=>readData&&catalogs&&editId?
