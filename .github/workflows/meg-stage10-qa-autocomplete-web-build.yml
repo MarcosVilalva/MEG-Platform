@@ -9,6 +9,8 @@ on:
       - apps/web/src/meg-web-evolution/stage10/ExpenseForm.tsx
       - apps/web/src/meg-web-evolution/stage10/ExpenseForm.css
       - apps/web/src/meg-web-evolution/integrated-qa/PrismOperationalLaunches.tsx
+      - apps/web/src/meg-web-evolution/integrated-qa/PrismLaunchChoice.tsx
+      - apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-income-availability.contract.test.mjs
       - apps/web/src/meg-web-evolution/stage10/brl-money-mask.ts
       - apps/web/src/meg-web-evolution/stage10/brl-money-mask.canonical.contract.test.mjs
 
@@ -47,10 +49,16 @@ jobs:
           set -euo pipefail
           node --experimental-strip-types --test apps/web/src/meg-web-evolution/stage10/brl-money-mask.canonical.contract.test.mjs
           echo G699_STAGE10_EDIT_AMOUNT_REGRESSION=PASS
+      - name: Guard unavailable income writer in QA chooser
+        run: |
+          set -euo pipefail
+          node --test apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-income-availability.contract.test.mjs
+          echo G699_STAGE10_INCOME_CHOOSER_FAIL_CLOSED=PASS
       - name: Build Web with both QA autocomplete fixes
         run: |
           set -euo pipefail
           npm --workspace apps/web run build
           git diff --check
           echo G699_AUTOCOMPLETE_QA_WEB_BUILD=PASS
+          echo G699_STAGE10_NOVO_VISUAL_APPROVAL=USER_APPROVED_REFERENCE_481b361
           echo G699_STAGE10_VISUAL_APPROVAL=NOT_GRANTED

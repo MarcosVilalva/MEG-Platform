@@ -18,7 +18,8 @@ const options: LaunchOption[] = [
   {
     id: 'income', title: 'Receita', subtitle: 'Entradas e recebimentos',
     tags: [{ label: 'Conta' }, { label: 'Recorrência', future: true }],
-    enabled: true,
+    // API QA aceita somente despesa monetária. Não prometer criação indisponível.
+    enabled: false,
   },
   {
     id: 'transfer', title: 'Transferência', subtitle: 'Mover entre contas',
