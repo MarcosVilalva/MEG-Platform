@@ -23,12 +23,16 @@
 .meg-t10-expense button:disabled{cursor:not-allowed;opacity:.52}
 .meg-t10-expense :is(input,select,textarea,button):focus-visible{outline:2px solid #21fff0;outline-offset:2px}
 .meg-t10-expense-header{
- display:flex;align-items:center;gap:14px;padding:15px 19px;
- min-height:116px;
- background:
-  linear-gradient(90deg,#01272cfb 0%,#012d32f0 27%,#01353cc7 48%,#013d434c 75%,#022f3320 100%),
-  url('/meg-assets/stage10-finance-hero.svg') right center/cover no-repeat;
- border-bottom:1px solid #20dac847;
+ display:flex;align-items:center;gap:14px;padding:16px 20px;
+ min-height:136px;
+ background-color:#01282d;
+ background-image:
+  linear-gradient(90deg,#00272bf9 0%,#002b30ed 32%,#013238a9 48%,#012a2e17 69%,#00272b18 100%),
+  url('/meg-assets/stage10-hero-approved.webp');
+ background-position:center,right center;
+ background-size:cover,66% 100%;
+ background-repeat:no-repeat;
+ border-bottom:1px solid #1adcd048;
  box-shadow:inset 0 -1px #14e9d521,inset 0 1px #ffffff11;
 }
 .meg-t10-expense-head-icon{display:grid;place-items:center;width:40px;height:40px;flex:none;border-radius:13px;border:1px solid #0cc6be;background:linear-gradient(#0b5559,#00353d);color:#edfffc;font-size:1.55rem;box-shadow:inset 0 1px #b4ffef30,0 5px 11px #0004}
@@ -295,7 +299,16 @@
 @media(max-width:639px){
  .meg-t10-expense-header{
   background-image:
-   linear-gradient(90deg,#01252af5 0%,#012b30f1 56%,#01333ac9 100%),
-   url('/meg-assets/stage10-finance-hero.svg');
+   linear-gradient(90deg,#01252af9 0%,#012b30ef 56%,#01333ac9 100%),
+   url('/meg-assets/stage10-hero-approved.webp');
  }
+}
+
+
+/* Fidelidade ao mockup de Novo/Editar: usar diretamente a imagem aprovada,
+   sem recriar objetos/ícones decorativos em CSS ou SVG. Não alterar domínio. */
+@media(min-width:1025px) and (min-height:821px){
+ .meg-t10-expense-header{min-height:144px;padding:18px 20px}
+ .meg-t10-expense-title h2{font-size:clamp(2.1rem,2.65vw,2.7rem);letter-spacing:-.045em}
+ .meg-t10-expense-footer button{min-height:60px}
 }
