@@ -74,13 +74,13 @@ jobs:
           test "$GITHUB_REF" = 'refs/heads/stage10/issue699-idempotency-v1-android-qa-20261130'
           [[ "$GITHUB_EVENT_NAME" == 'push' || "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]]
           node scripts/meg-stage10-issue699-identity-ci-preflight.mjs
-          node scripts/meg-stage10-issue699-identity-ci-preflight.contract.mjs
           echo 'G699_ISOLATED_CI_PRECHECK=PASS'
 
       - name: Install frozen dependencies and create ONLY disposable PG17 schema
         run: |
           set -euo pipefail
           npm ci --no-audit --no-fund
+          node scripts/meg-stage10-issue699-identity-ci-preflight.contract.mjs
           node scripts/npm-security-audit.mjs --audit-level=high
           npm run db:generate
           npm run db:push

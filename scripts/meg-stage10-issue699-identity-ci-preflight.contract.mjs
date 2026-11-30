@@ -23,6 +23,16 @@ assert.equal(job.services.postgres.image,'postgres:17');
 assert.equal(job.env.MEG_OPERATION_IDENTITY_ENFORCE_QA,'1');
 assert.equal(job.env.MEG_STAGE10_WEB_WRITE_QA,'0');
 assert.equal(job.env.NODE_ENV,'test');
+const preflightStep=job.steps.find(x=>x.name?.startsWith('Fail closed on unsafe branch'));
+const installStep=job.steps.find(x=>x.name?.startsWith('Install frozen dependencies'));
+assert.ok(preflightStep&&installStep,'Preflight and installation steps are both required');
+assert.ok(preflightStep.run.includes('node scripts/meg-stage10-issue699-identity-ci-preflight.mjs'));
+assert.ok(!preflightStep.run.includes('meg-stage10-issue699-identity-ci-preflight.contract.mjs'),
+  'The dependency-backed YAML contract must run only AFTER npm ci');
+assert.ok(installStep.run.indexOf('npm ci --no-audit --no-fund')>=0);
+assert.ok(installStep.run.indexOf('node scripts/meg-stage10-issue699-identity-ci-preflight.contract.mjs')
+  > installStep.run.indexOf('npm ci --no-audit --no-fund'));
+
 assert.ok(workflowText.includes('app-stage10Qa.apk'));
 assert.ok(workflowText.includes("adb shell 'iptables -A OUTPUT -j REJECT'"));
 assert.ok(workflowText.includes('node scripts/npm-security-audit.mjs --audit-level=high'));
