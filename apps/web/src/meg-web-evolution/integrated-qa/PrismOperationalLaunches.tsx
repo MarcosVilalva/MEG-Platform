@@ -1,4 +1,5 @@
 import React,{useCallback,useEffect,useMemo,useRef,useState} from 'react';
+import {stage10QaEditNeedsReadback,STAGE10_QA_EDIT_READBACK_NOTICE} from './stage10-qa-edit-ack-policy';
 import type {LaunchPeriod} from '../launches/period-scope';
 import {OperationalLaunches,type PrismReadData,type PrismReadOnlyCallbacks} from '../launches/OperationalLaunches';
 import type {QaLaunchTarget} from '../stage10/LaunchActionsQa';
@@ -103,6 +104,7 @@ export default function PrismOperationalLaunches({
  qaWriteReadyRef.current=qaWriteReady;
  const [historicalWorkbenchReady,setHistoricalWorkbenchReady]=useState(false);
  const [qaSaving,setQaSaving]=useState(false);
+ const [qaEditBlocked,setQaEditBlocked]=useState(false);
  const [writeRefreshRevision,setWriteRefreshRevision]=useState(0);
  const qaSavingRef=useRef(false);
  const recoveryForUserRef=useRef<string|null>(null);
@@ -181,7 +183,7 @@ export default function PrismOperationalLaunches({
   return()=>{cancelled=true;};
  },[qaWriteReady,readData,userId]);
  const editQaExpense=useCallback(async(draft:ExpenseDraft)=>{
-  if(!qaWriteReady||!catalogs||!editId||qaSavingRef.current)return;
+  if(!qaWriteReady||!catalogs||!editId||qaSavingRef.current||qaEditBlocked)return;
   const current=readDataRef.current?.events.find(item=>item.id===editId);
   if(!current||current.legacyTransactionId!==current.id
     ||current.sourcePayload?.__megStage10QaSource!=='web-monetary-create-v1'
@@ -189,6 +191,7 @@ export default function PrismOperationalLaunches({
     setNotice('Edição QA permitida somente para lançamentos criados na Web QA e identificados por ID.');
     return;
   }
+  let requestIssued=false;
   try{
    const payload=toQaMonetaryExpense(draft,catalogs);
    const fingerprint=JSON.stringify({id:editId,payload,updatedAt:current.updatedAt});
@@ -202,6 +205,7 @@ export default function PrismOperationalLaunches({
    if(!gate.allowed||!gate.editSupported||gate.revision===null
      ||gate.protocol!=='meg-stage10-qa-transactional-mirror-v1')
      throw new Error('STAGE10_QA_GATE_NAO_AUTORIZADO');
+   requestIssued=true;
    const saved=await financeClient.updateStage10QaMonetaryExpense(editId,{
      description:payload.description,date:payload.date,status:payload.status,
      amount:payload.amount,accountId:payload.accountId,
@@ -216,12 +220,17 @@ export default function PrismOperationalLaunches({
    setOverlay(null);setEditId(null);setWriteRefreshRevision(v=>v+1);
    setNotice('Alterações confirmadas na base QA e no espelho Android.');
   }catch(error){
-   setNotice(error instanceof Error?error.message:'Falha na edição QA. Nenhum dado foi confirmado.');
+   if(stage10QaEditNeedsReadback(error,requestIssued)){
+    setQaEditBlocked(true);
+    setNotice(STAGE10_QA_EDIT_READBACK_NOTICE);
+   }else{
+    setNotice(error instanceof Error?error.message:'Falha na edição QA. Nenhum dado foi confirmado.');
+   }
   }finally{qaSavingRef.current=false;setQaSaving(false);}
- },[qaWriteReady,catalogs,editId]);
+ },[qaWriteReady,catalogs,editId,qaEditBlocked]);
 
  const saveHistoricalWorkbenchExpense=useCallback(async(next:HistoricalExpenseEditPayload)=>{
-  if(!historicalWorkbenchReady||!editId||qaSavingRef.current){
+  if(!historicalWorkbenchReady||!editId||qaSavingRef.current||qaEditBlocked){
    throw new Error('Edição histórica ainda não autorizada pela API local.');
   }
   const current=readDataRef.current?.events.find(item=>item.id===editId);
@@ -237,12 +246,14 @@ export default function PrismOperationalLaunches({
    lastEditRef.current={fingerprint,operationId:globalThis.crypto.randomUUID()};
   }
   qaSavingRef.current=true;setQaSaving(true);
+  let requestIssued=false;
   try{
    const gate=await authenticatedRequest<{
     allowed:boolean;protocol:string;revision:number;
    }>('/finance/stage10-historical-write-gate',{cache:'no-store'});
    if(!gate.allowed||gate.protocol!=='stage10-historical-monetary-edit-v1'||
     !Number.isSafeInteger(gate.revision))throw new Error('Gate financeiro não autorizado.');
+   requestIssued=true;
    const saved=await authenticatedRequest<{
     id:string;legacyTransactionId:string;revision:number;updatedAt:string;
    }>('/finance/events/'+encodeURIComponent(editId)+'/stage10-historical-edit',{
@@ -257,8 +268,15 @@ export default function PrismOperationalLaunches({
    lastEditRef.current=null;
    setOverlay(null);setEditId(null);setWriteRefreshRevision(v=>v+1);
    setNotice('Alteração financeira salva e confirmada no banco local de homologação.');
+  }catch(error){
+   if(stage10QaEditNeedsReadback(error,requestIssued)){
+    setQaEditBlocked(true);
+    setNotice(STAGE10_QA_EDIT_READBACK_NOTICE);
+    return;
+   }
+   throw error;
   }finally{qaSavingRef.current=false;setQaSaving(false);}
- },[historicalWorkbenchReady,editId]);
+ },[historicalWorkbenchReady,editId,qaEditBlocked]);
  const createQaExpense=useCallback(async(draft:ExpenseDraft)=>{
   if(!qaWriteReady||!catalogs||qaSavingRef.current)return;
   try {
@@ -322,6 +340,7 @@ export default function PrismOperationalLaunches({
  const editedEvent=useMemo(()=>readData?.events.find(e=>e.id===editId),[readData,editId]);
 
  const startNew=useCallback(()=>{
+  setQaEditBlocked(false);
   setNotice(qaWriteReadyRef.current&&pendingQaCreateForUser(userId)
     ? 'Há uma gravação anterior pendente neste navegador QA. Refaça exatamente os mesmos dados para reconciliar com o mesmo identificador, sem gerar duplicidade.'
     : '');
@@ -329,6 +348,7 @@ export default function PrismOperationalLaunches({
  },[userId]);
  const startEdit=useCallback((row:QaLaunchTarget)=>{
   lastEditRef.current=null;
+  setQaEditBlocked(false);
   const current=readDataRef.current;
   if(!current){setNotice('Histórico financeiro ainda não disponível.');return;}
   const event=current.events.find(item=>item.id===row.id);
@@ -343,7 +363,7 @@ export default function PrismOperationalLaunches({
   setNotice('');setEditId(row.id);setOverlay('edit');
  },[]);
  const receive=useCallback((next:PrismReadData)=>{readDataRef.current=next;setReadData(next);},[]);
- const clear=useCallback(()=>{readDataRef.current=null;setReadData(null);setEditId(null);setOverlay(null);},[]);
+ const clear=useCallback(()=>{readDataRef.current=null;setReadData(null);setEditId(null);setOverlay(null);setQaEditBlocked(false);},[]);
  const callbacks=useMemo<PrismReadOnlyCallbacks>(()=>({
   onLoaded:receive,onLoading:clear,onNew:startNew,onEdit:startEdit,onNotice:setNotice,
  }),[receive,clear,startNew,startEdit]);
@@ -382,7 +402,7 @@ export default function PrismOperationalLaunches({
   {overlay==='edit'&&historicalWorkbenchReady&&editedEvent&&catalogs&&editDraft&&<ExpenseForm
    key={'historical-canonical-'+editedEvent.id} mode="edit" catalogs={catalogs}
    initialDraft={editDraft} historicalRestricted readOnlyRealData={false}
-   saveEnabled={!qaSaving}
+   saveEnabled={!qaSaving&&!qaEditBlocked}
    onRequestSave={draft=>{
     const current=existingExpenseDraft(readData!,catalogs,editedEvent.id);
     if(!current||draft.categoryId!==current.categoryId||draft.accountId!==current.accountId||
@@ -400,7 +420,7 @@ export default function PrismOperationalLaunches({
   {overlay==='edit'&&!historicalWorkbenchReady&&catalogs&&editDraft&&<ExpenseForm
    key={'prism-read-'+editId} mode="edit" catalogs={catalogs}
    initialDraft={editDraft} searchHistorySuggestions={searchHistorySuggestions}
-   readOnlyRealData={!qaWriteReady} saveEnabled={qaWriteReady&&!qaSaving
+   readOnlyRealData={!qaWriteReady} saveEnabled={qaWriteReady&&!qaSaving&&!qaEditBlocked
      &&readData?.events.find(event=>event.id===editId)?.sourcePayload?.__megStage10QaSource==='web-monetary-create-v1'}
    onRequestSave={editQaExpense}
    onBack={()=>{setOverlay(null);setEditId(null);}}/>}
