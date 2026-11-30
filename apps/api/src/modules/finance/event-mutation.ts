@@ -1,7 +1,7 @@
 import { prisma } from '@meg/database';
 import { stage10QaWebWriteEnabled, stage10UnificationSyntheticMirrorEnabled } from '../app-state/stage10-qa-write-gate';
 import { mirrorNewMonetaryExpenseToLegacyQa } from '../app-state/stage10-qa-web-mirror';
-import { mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
+import { findMutationReceipt, isConsumedOperationIdentity, mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
 import { resolveWorkspaceContext } from '../workspaces/service';
 import { recordFinancialAudit } from './audit';
 import { financialAmountValues } from './amount-sign';
@@ -69,6 +69,11 @@ export async function createFinancialEventProtected(userId: string, input: Creat
         if (previous) {
           if (previous.requestHash !== requestHash) throw new FinancialEventMutationError('OPERATION_ID_REUSED');
           return replayResponse(previous.response);
+        }
+        // Um recibo expurgado nunca libera a identidade para outra gravação.
+        // A decisão ocorre antes de qualquer FinancialEvent/Ledger/Audit INSERT.
+        if (await isConsumedOperationIdentity(tx, workspace.workspaceId, input.operationId)) {
+          throw new FinancialEventMutationError('OPERATION_ID_REUSED');
         }
       }
 
@@ -270,13 +275,12 @@ export async function createFinancialEventProtected(userId: string, input: Creat
     // A unicidade workspaceId+operationId faz uma delas reverter inteira; após o rollback,
     // relê-se o recibo vencedor para transformar o conflito em replay do mesmo comando.
     if (input.operationId && requestHash && isUniqueConflict(error)) {
-      const previous = await prisma.cloudMutationReceipt.findUnique({
-        where: { workspaceId_operationId: { workspaceId: workspace.workspaceId, operationId: input.operationId } },
-      });
-      if (previous) {
-        if (previous.requestHash !== requestHash) throw new FinancialEventMutationError('OPERATION_ID_REUSED');
-        return replayResponse(previous.response);
-      }
+      // A trigger de identidade pode disputar uma inserção concorrente após
+      // o expurgo. Sem recibo para reler, o marcador permanente ainda deve
+      // converter o conflito para OPERATION_ID_REUSED, não erro interno.
+      const prior = await findMutationReceipt(workspace.workspaceId, input.operationId, requestHash);
+      if (prior?.conflict) throw new FinancialEventMutationError('OPERATION_ID_REUSED');
+      if (prior?.response) return replayResponse(prior.response);
     }
     throw error;
   }

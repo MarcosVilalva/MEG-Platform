@@ -11,6 +11,9 @@ on:
       - apps/web/src/meg-web-evolution/integrated-qa/PrismOperationalLaunches.tsx
       - apps/web/src/meg-web-evolution/integrated-qa/PrismLaunchChoice.tsx
       - apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-income-availability.contract.test.mjs
+      - apps/api/src/modules/finance/event-mutation.ts
+      - apps/api/src/modules/finance/routes.ts
+      - apps/api/src/modules/finance/stage10-issue699-purged-identity.contract.test.mjs
       - apps/web/src/meg-web-evolution/stage10/brl-money-mask.ts
       - apps/web/src/meg-web-evolution/stage10/brl-money-mask.canonical.contract.test.mjs
 
@@ -54,6 +57,12 @@ jobs:
           set -euo pipefail
           node --test apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-income-availability.contract.test.mjs
           echo G699_STAGE10_INCOME_CHOOSER_FAIL_CLOSED=PASS
+      - name: Guard persistent financial operation IDs after receipt purge
+        run: |
+          set -euo pipefail
+          node --test apps/api/src/modules/finance/stage10-issue699-purged-identity.contract.test.mjs
+          npm --workspace apps/api run build
+          echo G699_STAGE10_FINANCE_IDENTITY_PURGED_STATIC_AND_API_BUILD=PASS
       - name: Build Web with both QA autocomplete fixes
         run: |
           set -euo pipefail
