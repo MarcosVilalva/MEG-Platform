@@ -7,6 +7,7 @@ on:
       - '.github/workflows/meg-stage10-issue699-identity-v1-android-qa.yml'
       - 'scripts/meg-stage10-issue699-identity-ci-preflight.mjs'
       - 'scripts/meg-stage10-issue699-identity-ci-preflight.contract.mjs'
+      - 'scripts/meg-stage10-issue699-android-phoenix-http-jwt-pg17.qa.mjs'
       - 'scripts/meg-stage10-android-webview-phoenix-financial-qa.mjs'
       - 'scripts/meg-stage10-android-webview-indexeddb-recovery.mjs'
       - 'scripts/meg-stage10-build-android-qa.sh'
@@ -53,7 +54,7 @@ jobs:
       ADMIN_EMAIL: identity-qa@example.invalid
       HOST: '127.0.0.1'
       PORT: '55523'
-      CORS_ORIGINS: http://127.0.0.1:55524
+      CORS_ORIGINS: 'https://localhost,http://127.0.0.1:55524'
       PGPASSWORD: meg_stage10_disposable_only
 
     steps:
@@ -166,7 +167,27 @@ jobs:
           node scripts/meg-stage10-android-webview-indexeddb-recovery.mjs
           node scripts/meg-stage10-android-webview-phoenix-financial-qa.mjs
           echo 'G699_REAL_WEBVIEW_PHOENIX_JOURNAL_SYNTHETIC_REMOTE=PASS'
-          echo 'G699_END_TO_END_PHOENIX_WEBVIEW_JWT_PG17=NOT_YET_PROVEN'
+          # The E2E bridge is a distinct gate. The previous API step was
+          # intentionally stopped, so start a fresh QA API for this phase.
+          container_id="${{ job.services.postgres.id }}"
+          [[ "$container_id" =~ ^[0-9a-f]{12,64}$ ]]
+          export G699_PG17_CONTAINER_ID="$container_id"
+          adb reverse tcp:3333 tcp:55523
+          adb reverse --list | grep -F 'tcp:3333 tcp:55523'
+          node --import tsx apps/api/src/server.ts > "$RUNNER_TEMP/g699-android-real-http-api.log" 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" >/dev/null 2>&1 || true; adb emu kill >/dev/null 2>&1 || true' EXIT
+          for i in {1..50}; do
+            if curl -fsS --max-time 2 http://127.0.0.1:55523/ready; then break; fi
+            if ! kill -0 "$api_pid" 2>/dev/null; then
+              tail -100 "$RUNNER_TEMP/g699-android-real-http-api.log"
+              exit 5
+            fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:55523/ready
+          node scripts/meg-stage10-issue699-android-phoenix-http-jwt-pg17.qa.mjs
+          echo 'G699_END_TO_END_PHOENIX_WEBVIEW_JWT_PG17=PASS'
 
       - name: Preserve QA logs, no production or installed-device actions
         if: always()

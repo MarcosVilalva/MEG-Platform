@@ -37,7 +37,10 @@ assert.ok(workflowText.includes('app-stage10Qa.apk'));
 assert.ok(workflowText.includes("adb shell 'iptables -A OUTPUT -j REJECT'"));
 assert.ok(workflowText.includes('node scripts/npm-security-audit.mjs --audit-level=high'));
 assert.ok(!workflowText.includes('stage10-issue699-receipt-purge-guard.disposable.sql'));
-assert.ok(!workflowText.includes('G699_END_TO_END_PHOENIX_WEBVIEW_JWT_PG17=PASS'));
+assert.ok(workflowText.includes('node scripts/meg-stage10-issue699-android-phoenix-http-jwt-pg17.qa.mjs'));
+assert.ok(workflowText.includes('adb reverse tcp:3333 tcp:55523'));
+assert.ok(workflowText.includes('G699_END_TO_END_PHOENIX_WEBVIEW_JWT_PG17=PASS'));
+assert.ok(workflowText.includes("CORS_ORIGINS: 'https://localhost,http://127.0.0.1:55524'"));
 assert.ok(legacyText.includes('stage10-issue699-receipt-purge-guard.disposable.sql'));
 console.log('G699_NEW_ANDROID_CI_WORKFLOW_NOT_LEGACY_TOMBSTONE_HARNESS=PASS');
 

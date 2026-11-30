@@ -60,8 +60,10 @@ requireGate(!/adb\s+(?:install|uninstall)\s+.*MEG-Financas-708\.apk/.test(source
 requireGate(source.includes('g699-appstate-post-purge.http.qa.ts') &&
   source.includes('meg-stage10-android-webview-phoenix-financial-qa.mjs'),
   'FINANCIAL_OR_WEBVIEW_GATES_MISSING');
-requireGate(!source.includes('G699_END_TO_END_PHOENIX_WEBVIEW_JWT_PG17=PASS'),
-  'NO_UNPROVEN_CROSS_BOUNDARY_PASS');
+requireGate(source.includes('node scripts/meg-stage10-issue699-android-phoenix-http-jwt-pg17.qa.mjs'),
+  'REAL_WEBVIEW_JWT_PG17_CROSS_BOUNDARY_GATE_MISSING');
+requireGate(source.includes('adb reverse tcp:3333 tcp:55523'),
+  'WEBVIEW_API_PROXY_MISSING');
 
 console.log('G699_ANDROID_QA_DISPOSABLE_REPOSITORY_BRANCH_AND_DB=PASS');
 console.log('G699_ANDROID_QA_STABLE_PACKAGE_NOT_TARGETED=PASS');
