@@ -1,0 +1,48 @@
+name: MEG Stage10 QA autocomplete Web build
+
+on:
+  push:
+    branches:
+      - stage10/issue699-idempotency-v1-android-qa-20261130
+    paths:
+      - .github/workflows/meg-stage10-qa-autocomplete-web-build.yml
+      - apps/web/src/meg-web-evolution/stage10/ExpenseForm.tsx
+      - apps/web/src/meg-web-evolution/integrated-qa/PrismOperationalLaunches.tsx
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-autocomplete-web-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      NODE_ENV: test
+      G699_WEB_QA_ONLY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Refuse unrelated repository, branch or event
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REPOSITORY}" = 'MarcosVilalva/MEG-Platform'
+          test "${GITHUB_REF}" = 'refs/heads/stage10/issue699-idempotency-v1-android-qa-20261130'
+          test "${GITHUB_EVENT_NAME}" = 'push'
+          test "${G699_WEB_QA_ONLY}" = '1'
+          test -z "${DATABASE_URL:-}"
+          test -z "${DATABASE_CONNECTION_URI:-}"
+          test -z "${SUPABASE_SERVICE_ROLE_KEY:-}"
+          echo G699_AUTOCOMPLETE_QA_BRANCH_GUARD=PASS
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build Web with both QA autocomplete fixes
+        run: |
+          set -euo pipefail
+          npm --workspace apps/web run build
+          git diff --check
+          echo G699_AUTOCOMPLETE_QA_WEB_BUILD=PASS
+          echo G699_STAGE10_VISUAL_APPROVAL=NOT_GRANTED
