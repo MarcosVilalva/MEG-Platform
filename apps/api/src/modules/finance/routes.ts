@@ -38,6 +38,7 @@ import {
   updatePaymentMethodCatalog,
 } from './catalog-mutation';
 import { prisma } from '@meg/database';
+import { FinancialBalanceMutationError } from './event-edit-balance';
 import { resolveWorkspaceContext } from '../workspaces/service';
 import { isMonetaryAccountType, monetaryAccountBalanceAt, monetaryBalanceAt } from './monetary-protection';
 
@@ -151,6 +152,9 @@ function validationError(reply: FastifyReply, details: unknown) {
 }
 
 function eventError(reply: FastifyReply, error: unknown) {
+  if (error instanceof FinancialBalanceMutationError) {
+    return reply.code(409).send({ error: error.code, ...(error.details || {}), retryable: false });
+  }
   if (error instanceof A17ReviewError) return a17Error(reply, error);
   if (error instanceof FinancialEventMutationError) {
     const status = error.code === 'FINANCIAL_EVENT_NOT_FOUND' ? 404 : ['OPERATION_ID_REUSED', 'POSSIBLE_DUPLICATE', 'WORKSPACE_CONTEXT_CHANGED'].includes(error.code) ? 409 : 400;

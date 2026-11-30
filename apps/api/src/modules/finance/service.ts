@@ -3,11 +3,14 @@ import { createFinancialEventSchema, updateFinancialEventSchema } from './schema
 import { enteredAmountFromStored, financialAmountValues } from './amount-sign';
 import { recordFinancialAudit } from './audit';
 import { assertA17GenericMutationAllowed } from './suspected-duplicates-review';
+import { OPENING_BALANCE_EVENT_PREFIX } from './opening-balance';
 import { resolveWorkspaceContext } from '../workspaces/service';
 import { writeBackNormalizedEventsToAppState } from '../app-state/normalized-primary-writeback';
 import type { z } from 'zod';
-import {summarizeMonetaryEvents} from './financial-policy';
+import { isBenefitFinancialEvent, isBenefitPaymentMethod, summarizeMonetaryEvents } from './financial-policy';
 import {filterHistoryEvents, type HistoryFilterRequest} from './history-filter';
+import { serializableFinancialTransaction } from './monetary-protection';
+import { assertEventMutationsPreserveMonetaryBalance } from './event-edit-balance';
 
 type CreateFinancialEventInput = z.infer<typeof createFinancialEventSchema>;
 type UpdateFinancialEventInput = z.infer<typeof updateFinancialEventSchema>;
@@ -227,16 +230,54 @@ export async function createFinancialEvent(userId: string, input: CreateFinancia
   });
 }
 
+/**
+ * Payment of a card statement is a composite mutation: installments + cash ledger
+ * + audit receipt. Its event cannot be modified by the generic event writer.
+ * The opening-balance event is likewise owned by the account catalog writer.
+ */
+export async function assertNoProtectedFinancialEventMutation(tx: Tx, event: {
+  id: string;
+  legacyTransactionId: string | null;
+  sourcePayload: Prisma.JsonValue | null;
+  description: string;
+  account: { type: string } | null;
+  paymentMethod: { name: string } | null;
+}) {
+  // Benefit top-ups and consumption have their own balance/timeline writer.
+  // The generic writer must not bypass future-day solvency or Verocard linkage.
+  if (isBenefitFinancialEvent(event)) {
+    throw new Error('FINANCIAL_EVENT_LINKED_DOMAIN');
+  }
+  if (event.legacyTransactionId?.startsWith(OPENING_BALANCE_EVENT_PREFIX)) {
+    throw new Error('FINANCIAL_EVENT_LINKED_DOMAIN');
+  }
+  const payload = event.sourcePayload;
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)
+    && payload.systemGenerated === 'OPENING_BALANCE') {
+    throw new Error('FINANCIAL_EVENT_LINKED_DOMAIN');
+  }
+  const linkedPayment = await tx.auditLog.findFirst({
+    where: {
+      entity: 'CreditCard',
+      action: 'CARD_STATEMENT_PAID',
+      metadata: { contains: `"eventId":"${event.id}"` },
+    },
+    select: { id: true },
+  });
+  if (linkedPayment) throw new Error('FINANCIAL_EVENT_LINKED_DOMAIN');
+}
+
 export async function updateFinancialEvent(userId: string, id: string, input: UpdateFinancialEventInput) {
   const workspace = await resolveWorkspaceContext(userId);
   const dataOwnerId = workspace.workspace.ownerId;
-  return prisma.$transaction(async (tx) => {
+  return serializableFinancialTransaction(async (tx) => {
     const current = await tx.financialEvent.findFirst({
       where: { id, userId: dataOwnerId, archivedAt: null },
       include: { account: true, category: true, paymentMethod: true, ledgerEntries: true, receipt: { select: { id: true, receivableId: true, reversedAt: true } } }
     });
     if (!current) throw new Error('FINANCIAL_EVENT_NOT_FOUND');
     await assertA17GenericMutationAllowed(tx, current);
+    await assertNoProtectedFinancialEventMutation(tx, current);
     if (current.receipt && !current.receipt.reversedAt) throw new Error('FINANCIAL_EVENT_LINKED_DOMAIN');
     // A direct paid -> planned/draft/archived PATCH would silently erase the
     // posted ledger. The existing client explicitly requires an original-
@@ -249,11 +290,35 @@ export async function updateFinancialEvent(userId: string, id: string, input: Up
       throw new Error('FINANCIAL_EVENT_REVERSAL_REQUIRES_CANONICAL_WRITER');
     }
     await validateActiveReferences(tx, dataOwnerId, input);
+    const [targetAccount, targetMethod] = await Promise.all([
+      tx.account.findFirst({
+        where: { id: input.accountId || current.accountId || '', userId: dataOwnerId },
+        select: { type: true },
+      }),
+      tx.paymentMethod.findFirst({
+        where: { id: input.paymentMethodId || current.paymentMethodId || '', userId: dataOwnerId },
+        select: { name: true },
+      }),
+    ]);
+    if (String(targetAccount?.type || '').toLowerCase() === 'benefit'
+        || isBenefitPaymentMethod(targetMethod?.name)) {
+      throw new Error('FINANCIAL_EVENT_LINKED_DOMAIN');
+    }
 
     const nextType = input.type ?? current.type;
     const currentEnteredAmount = enteredAmountFromStored(current.type, Number(current.signedAmount));
     const nextEnteredAmount = input.amount === undefined ? currentEnteredAmount : input.amount;
     const nextValues = financialAmountValues(nextType, nextEnteredAmount);
+    await assertEventMutationsPreserveMonetaryBalance(tx, dataOwnerId, [{
+      before: current,
+      after: {
+        accountId: input.accountId ?? current.accountId,
+        date: input.date ? new Date(input.date) : current.date,
+        status: input.status ?? current.status,
+        signedAmount: nextValues.signedAmount,
+        archivedAt: current.archivedAt,
+      },
+    }]);
 
     await tx.financialEvent.update({
       where: { id },
@@ -297,14 +362,20 @@ export async function updateFinancialEvent(userId: string, id: string, input: Up
 export async function deleteFinancialEvent(userId: string, id: string) {
   const workspace = await resolveWorkspaceContext(userId);
   const dataOwnerId = workspace.workspace.ownerId;
-  return prisma.$transaction(async (tx) => {
+  return serializableFinancialTransaction(async (tx) => {
     const current = await tx.financialEvent.findFirst({
       where: { id, userId: dataOwnerId, archivedAt: null },
       include: { account: true, category: true, paymentMethod: true, ledgerEntries: true, receipt: { select: { id: true, receivableId: true, reversedAt: true } } }
     });
     if (!current) throw new Error('FINANCIAL_EVENT_NOT_FOUND');
     await assertA17GenericMutationAllowed(tx, current);
+    await assertNoProtectedFinancialEventMutation(tx, current);
     if (current.receipt && !current.receipt.reversedAt) throw new Error('FINANCIAL_EVENT_LINKED_DOMAIN');
+    await assertEventMutationsPreserveMonetaryBalance(tx, dataOwnerId, [{
+      before: current,
+      after: { accountId: current.accountId, date: current.date,
+        status: 'archived', signedAmount: current.signedAmount, archivedAt: new Date() },
+    }]);
 
     const archived = await tx.financialEvent.update({
       where: { id },

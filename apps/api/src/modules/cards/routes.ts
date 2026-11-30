@@ -9,6 +9,8 @@ import { recordFinancialAudit } from '../finance/audit';
 import { serializableFinancialTransaction } from '../finance/monetary-protection';
 import { resolveWorkspaceContext } from '../workspaces/service';
 import { CardDomainError, createCardPurchaseProtected, enforceCardCreditLimitIncrease, listCards, payCardStatementProtected } from './service';
+import { assertCardDeactivationAllowed, CardOpenObligationsError } from './card-deactivation-protection';
+import { assertUniqueCardName, CardManagementError } from './management-routes';
 import { cardLimitPolicyRows, effectiveCardLimitMode, putCardLimitMode } from './card-limit-policy';
 
 const readRoles = ['ADMIN', 'MANAGER', 'OPERATOR', 'VIEWER'] as const;
@@ -112,7 +114,11 @@ function domainError(reply: FastifyReply, error: unknown) {
   const status = error.code === 'CARD_NOT_FOUND' ? 404
     : ['OPERATION_ID_REUSED', 'POSSIBLE_DUPLICATE', 'STATEMENT_CHANGED_RETRY', 'INSUFFICIENT_MONETARY_BALANCE', 'ACCOUNT_BALANCE_WINDOW_TOO_LARGE', 'CARD_LIMIT_EXCEEDED', 'CARD_LIMIT_CONFIRMATION_REQUIRED'].includes(error.code) ? 409
       : 400;
-  return reply.code(status).send({ error: error.code, ...(error.details || {}) });
+  return reply.code(status).send({
+    error: error.code,
+    ...(error.code === 'OPERATION_ID_REUSED' ? { retryable: false } : {}),
+    ...(error.details || {}),
+  });
 }
 
 function text(value: unknown) { return typeof value === 'string' ? value.trim() : ''; }
@@ -287,8 +293,25 @@ export async function cardRoutes(app: FastifyInstance) {
   app.post('/', { preHandler: app.authorize([...writeRoles]) }, async (request, reply) => {
     const parsed = cardSchema.safeParse(request.body);
     if (!parsed.success) return validationError(reply, parsed.error.flatten());
-    const { ownerId } = await sharedCardContext(request.user.sub);
-    return reply.code(201).send(await prisma.creditCard.create({ data: { userId: ownerId, ...parsed.data } }));
+    const context = await sharedCardContext(request.user.sub);
+    try {
+      const card = await serializableFinancialTransaction(async (tx) => {
+        await assertUniqueCardName(tx, context.ownerId, parsed.data.name);
+        const created = await tx.creditCard.create({ data: { userId: context.ownerId, ...parsed.data } });
+        await recordFinancialAudit(tx, {
+          actorId: request.user.sub, entity: 'CreditCard', entityId: created.id,
+          action: 'CARD_CREATED', before: null, after: created,
+          context: { workspaceId: context.workspaceId, source: 'cards' },
+        });
+        return created;
+      });
+      return reply.code(201).send(card);
+    } catch (error) {
+      if (error instanceof CardManagementError) {
+        return reply.code(error.statusCode).send({ error: error.code, details: error.details });
+      }
+      throw error;
+    }
   });
 
   // Preferencia global do workspace; ausencia de registro significa BLOCK.
@@ -380,18 +403,58 @@ export async function cardRoutes(app: FastifyInstance) {
     const parsed = cardSchema.partial().safeParse(request.body);
     if (!parsed.success) return validationError(reply, parsed.error.flatten());
     const { id } = request.params as { id: string };
-    const { ownerId } = await sharedCardContext(request.user.sub);
-    const card = await prisma.creditCard.findFirst({ where: { id, userId: ownerId } });
-    if (!card) return reply.code(404).send({ error: 'CARD_NOT_FOUND' });
-    return prisma.creditCard.update({ where: { id }, data: parsed.data });
+    const context = await sharedCardContext(request.user.sub);
+    try {
+      const changed = await serializableFinancialTransaction(async (tx) => {
+        const before = await tx.creditCard.findFirst({ where: { id, userId: context.ownerId } });
+        if (!before) throw new CardMutationError(404, 'CARD_NOT_FOUND');
+        if (parsed.data.name) await assertUniqueCardName(tx, context.ownerId, parsed.data.name, before.id);
+        const after = await tx.creditCard.update({ where: { id }, data: parsed.data });
+        await recordFinancialAudit(tx, {
+          actorId: request.user.sub, entity: 'CreditCard', entityId: id,
+          action: 'CARD_UPDATED', before, after,
+          context: { workspaceId: context.workspaceId, source: 'cards' },
+        });
+        return after;
+      });
+      return reply.send(changed);
+    } catch (error) {
+      if (error instanceof CardManagementError) {
+        return reply.code(error.statusCode).send({ error: error.code, details: error.details });
+      }
+      return mutationError(reply, error);
+    }
   });
 
   app.delete('/:id', { preHandler: app.authorize([...adminRoles]) }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const { ownerId } = await sharedCardContext(request.user.sub);
-    const card = await prisma.creditCard.findFirst({ where: { id, userId: ownerId } });
-    if (!card) return reply.code(404).send({ error: 'CARD_NOT_FOUND' });
-    return prisma.creditCard.update({ where: { id }, data: { isActive: false } });
+    const context = await sharedCardContext(request.user.sub);
+    try {
+      const result = await serializableFinancialTransaction(async (tx) => {
+        const card = await tx.creditCard.findFirst({ where: { id, userId: context.ownerId } });
+        if (!card) throw new CardMutationError(404, 'CARD_NOT_FOUND');
+        if (!card.isActive) return card;
+        await assertCardDeactivationAllowed(tx, context.ownerId, context.workspaceId, card);
+        const updated = await tx.creditCard.updateMany({
+          where: { id: card.id, userId: context.ownerId, isActive: true },
+          data: { isActive: false },
+        });
+        if (updated.count !== 1) throw new CardMutationError(409, 'CARD_CHANGED_RETRY');
+        const after = await tx.creditCard.findUniqueOrThrow({ where: { id: card.id } });
+        await recordFinancialAudit(tx, {
+          actorId: request.user.sub, entity: 'CreditCard', entityId: card.id,
+          action: 'CARD_DEACTIVATED', before: card, after,
+          context: { workspaceId: context.workspaceId, source: 'cards' },
+        });
+        return after;
+      });
+      return reply.send(result);
+    } catch (error) {
+      if (error instanceof CardOpenObligationsError) {
+        return reply.code(409).send({ error: error.code, ...error.details });
+      }
+      return mutationError(reply, error);
+    }
   });
 
   app.post('/purchases', { preHandler: app.authorize([...writeRoles]) }, async (request, reply) => {

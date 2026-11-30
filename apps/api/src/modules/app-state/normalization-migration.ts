@@ -1,4 +1,5 @@
 import { Prisma, prisma } from '@meg/database';
+import { OPENING_BALANCE_EVENT_PREFIX } from '../finance/opening-balance';
 import {
   buildNormalizationPreview,
   financialEventToLegacyTransaction,
@@ -63,7 +64,12 @@ export function shouldApplyNormalizationShadow(state: unknown, reconciled: boole
 
 function normalizedItems(workspaceId: string) {
   return prisma.financialEvent.findMany({
-    where: { workspaceId, legacyTransactionId: { not: null }, archivedAt: null },
+    // System-generated account opening events are canonical catalog events,
+    // not AppState legacy transactions. They must never enter a shadow rebuild.
+    where: {
+      workspaceId, legacyTransactionId: { not: null }, archivedAt: null,
+      NOT: { legacyTransactionId: { startsWith: OPENING_BALANCE_EVENT_PREFIX } },
+    },
     select: {
       legacyTransactionId: true,
       date: true,
@@ -133,7 +139,10 @@ async function replaceNormalizedProjection(workspaceId: string, preview: ReturnT
     // ledger/recibos/baixas/importacao. Divergencias exigem plano de migracao
     // com mapeamento por ID, nao deleteMany/createMany.
     const existing = await tx.financialEvent.findFirst({
-      where: { workspaceId, legacyTransactionId: { not: null } },
+      where: {
+        workspaceId, legacyTransactionId: { not: null },
+        NOT: { legacyTransactionId: { startsWith: OPENING_BALANCE_EVENT_PREFIX } },
+      },
       select: { id: true },
     });
     if (existing) throw new Error('NORMALIZATION_SHADOW_REBUILD_REQUIRES_CANONICAL_MIGRATION');
@@ -156,13 +165,13 @@ export async function applyNormalizationShadow(workspaceId: string, userId: stri
   return result;
 }
 
-export async function activateNormalizationPrimary(workspaceId: string, userId: string, options: { automatic?: boolean } = {}) {
+export async function activateNormalizationPrimary(workspaceId: string, userId: string, options: { automatic?: boolean; recordRuntimeStatus?: boolean } = {}) {
   let appState = await prisma.appState.findUnique({ where: { workspaceId }, select: { id: true, state: true, revision: true, updatedAt: true } });
   if (!appState) throw new Error('NORMALIZATION_SOURCE_NOT_FOUND');
   const metadata = normalizationMetadata(appState.state);
   if (options.automatic && metadata.mode === ROLLBACK_MODE) {
     const preview = await normalizationPreview(workspaceId, userId);
-    recordNormalizationRuntimeStatus({ status: 'rollback-protected', primary: false, reconciled: preview.reconciled, count: preview.normalized.count, reason: 'ADMIN_ROLLBACK' });
+    if (options.recordRuntimeStatus !== false) recordNormalizationRuntimeStatus({ status: 'rollback-protected', primary: false, reconciled: preview.reconciled, count: preview.normalized.count, reason: 'ADMIN_ROLLBACK' });
     return { ...preview, blockedByRollback: true };
   }
 
@@ -175,7 +184,7 @@ export async function activateNormalizationPrimary(workspaceId: string, userId: 
   }
   if (!preview.reconciled || preview.source.invalidCount > 0) throw new Error('NORMALIZATION_RECONCILIATION_FAILED');
   if (isNormalizedPrimary(appState.state)) {
-    recordNormalizationRuntimeStatus({ status: 'completed', primary: true, reconciled: true, count: preview.normalized.count, reason: null });
+    if (options.recordRuntimeStatus !== false) recordNormalizationRuntimeStatus({ status: 'completed', primary: true, reconciled: true, count: preview.normalized.count, reason: null });
     return { ...preview, activated: false };
   }
 
@@ -196,7 +205,7 @@ export async function activateNormalizationPrimary(workspaceId: string, userId: 
   if (updated.count !== 1) throw new Error('NORMALIZATION_REVISION_CONFLICT');
   appState = await prisma.appState.findUniqueOrThrow({ where: { id: appState.id }, select: { id: true, state: true, revision: true, updatedAt: true } });
   const activated = await normalizationPreview(workspaceId, userId);
-  recordNormalizationRuntimeStatus({ status: 'completed', primary: true, reconciled: activated.reconciled, count: activated.normalized.count, reason: null });
+  if (options.recordRuntimeStatus !== false) recordNormalizationRuntimeStatus({ status: 'completed', primary: true, reconciled: activated.reconciled, count: activated.normalized.count, reason: null });
   return { ...activated, activated: true, revision: appState.revision, updatedAt: appState.updatedAt };
 }
 

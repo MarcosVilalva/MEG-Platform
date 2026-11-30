@@ -21,6 +21,8 @@ ON TABLE
   public."AppState",
   public."Workspace",
   public."CloudMutationReceipt",
+  public."ConsumedOperationIdentity",
+  public."OperationIdentityKeyGuard",
   public."WorkspaceMember",
   public."PlatformAdministrator",
   public."Plan",
@@ -56,6 +58,8 @@ ALTER TABLE public."User" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."AppState" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."Workspace" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."CloudMutationReceipt" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."ConsumedOperationIdentity" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public."OperationIdentityKeyGuard" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."WorkspaceMember" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."PlatformAdministrator" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public."Plan" ENABLE ROW LEVEL SECURITY;

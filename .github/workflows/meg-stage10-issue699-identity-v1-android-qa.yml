@@ -1,0 +1,175 @@
+name: MEG Stage10 G699 MEG-IDEMPOTENCY-V1 Android QA isolated
+
+on:
+  push:
+    branches: [stage10/issue699-idempotency-v1-android-qa-20261130]
+    paths:
+      - '.github/workflows/meg-stage10-issue699-identity-v1-android-qa.yml'
+      - 'scripts/meg-stage10-issue699-identity-ci-preflight.mjs'
+      - 'scripts/meg-stage10-issue699-identity-ci-preflight.contract.mjs'
+      - 'scripts/meg-stage10-android-webview-phoenix-financial-qa.mjs'
+      - 'scripts/meg-stage10-android-webview-indexeddb-recovery.mjs'
+      - 'scripts/meg-stage10-build-android-qa.sh'
+      - 'apps/api/g699-appstate-post-purge.http.qa.ts'
+      - 'apps/api/g699-operation-identity-fixture.qa.ts'
+      - 'apps/api/g699-operation-identity-backfill.qa.ts'
+      - 'apps/api/src/**'
+      - 'apps/web/src/phoenix/**'
+      - 'packages/database/prisma/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  phoenix-idempotency-v1-android-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: meg_stage10_ci
+          POSTGRES_PASSWORD: meg_stage10_disposable_only
+          POSTGRES_DB: meg_stage10_sandbox
+        ports:
+          - 55522:5432
+        options: >-
+          --health-cmd "pg_isready -U meg_stage10_ci -d meg_stage10_sandbox"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      NODE_ENV: test
+      G699_IDENTITY_ANDROID_QA_ONLY: '1'
+      MEG_STAGE10_ISOLATED_PG: '1'
+      MEG_STAGE10_QA_LOCAL_ONLY: '1'
+      MEG_STAGE10_WEB_WRITE_QA: '0'
+      MEG_OPERATION_IDENTITY_ENFORCE_QA: '1'
+      DATABASE_URL: postgresql://meg_stage10_ci:meg_stage10_disposable_only@127.0.0.1:55522/meg_stage10_sandbox?schema=public
+      JWT_SECRET: g699-identity-v1-qa-jwt-secret-isolated-2026
+      MEG_OPERATION_ID_HMAC_KEY: synthetic-G699-only-separate-hmac-key-not-for-production-2026
+      ADMIN_EMAIL: identity-qa@example.invalid
+      HOST: '127.0.0.1'
+      PORT: '55523'
+      CORS_ORIGINS: http://127.0.0.1:55524
+      PGPASSWORD: meg_stage10_disposable_only
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Fail closed on unsafe branch, database, stable APK or legacy receipt guard
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'MarcosVilalva/MEG-Platform'
+          test "$GITHUB_REF" = 'refs/heads/stage10/issue699-idempotency-v1-android-qa-20261130'
+          [[ "$GITHUB_EVENT_NAME" == 'push' || "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]]
+          node scripts/meg-stage10-issue699-identity-ci-preflight.mjs
+          node scripts/meg-stage10-issue699-identity-ci-preflight.contract.mjs
+          echo 'G699_ISOLATED_CI_PRECHECK=PASS'
+
+      - name: Install frozen dependencies and create ONLY disposable PG17 schema
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          node scripts/npm-security-audit.mjs --audit-level=high
+          npm run db:generate
+          npm run db:push
+          npm --workspace apps/api run build
+          echo 'G699_DISPOSABLE_DB_AND_API_BUILD=PASS'
+
+      - name: Create historic synthetic receipt and install permanent identity policy
+        run: |
+          set -euo pipefail
+          node --import tsx apps/api/g699-operation-identity-fixture.qa.ts
+          MEG_IDENTITY_QA_BACKFILL=YES node --import tsx apps/api/g699-operation-identity-backfill.qa.ts
+          container_id="${{ job.services.postgres.id }}"
+          test -n "$container_id"
+          docker exec -i "$container_id" psql -U meg_stage10_ci -d meg_stage10_sandbox -v ON_ERROR_STOP=1             < packages/database/prisma/stage10-issue699-operation-identity-v1.activation.qa.sql
+          echo 'G699_PERMANENT_IDENTITY_TRIGGERS_ACTIVATED=PASS'
+
+      - name: Run actual Fastify JWT PG17 AppState post-purge gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --import tsx apps/api/src/server.ts > "$RUNNER_TEMP/g699-api.log" 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" >/dev/null 2>&1 || true' EXIT
+          for i in {1..50}; do
+            if curl -fsS --max-time 2 http://127.0.0.1:55523/ready; then break; fi
+            if ! kill -0 "$api_pid" 2>/dev/null; then
+              cat "$RUNNER_TEMP/g699-api.log"
+              exit 5
+            fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:55523/ready
+          node --import tsx apps/api/g699-appstate-post-purge.http.qa.ts
+          echo 'G699_FASTIFY_JWT_PG17_POSTPURGE_REAL_HTTP=PASS'
+
+      - name: Build separate Stage10 QA APK, never the stable Android package
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/meg-stage10-build-android-qa.sh
+          test -s android/app/build/outputs/apk/stage10Qa/app-stage10Qa.apk
+          test ! -e android/app/build/outputs/apk/release/app-release.apk
+          echo 'G699_STAGE10QA_APK_SEPARATE_PACKAGE=PASS'
+
+      - name: Android 35 emulator real WebView, IndexedDB, Phoenix journal loss of ACK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sdkmanager_exe=$(find -L "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -1)
+          test -x "$sdkmanager_exe"
+          export PATH="$(dirname "$sdkmanager_exe"):$ANDROID_HOME/platform-tools:$PATH"
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager emulator "$image"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/g699-idempotency-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager create avd --name g699-identity-qa --package "$image"             --path "$ANDROID_AVD_HOME/g699-identity-qa.avd" <<< no
+          "$ANDROID_HOME/emulator/emulator" @g699-identity-qa -no-window -no-audio             -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/g699-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          export ANDROID_SERIAL=emulator-5554
+          if ! timeout 240 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$1" || exit 1; sleep 3; done' -- "$emulator_pid"; then
+            tail -80 "$RUNNER_TEMP/g699-emulator.log"
+            exit 1
+          fi
+          adb shell input keyevent 82
+          # The QA emulator must not reach external endpoints even if bundled
+          # URLs or plugins are unexpectedly misconfigured. Keep ADB reachable.
+          adb root
+          adb wait-for-device
+          adb shell 'iptables -I OUTPUT 1 -d 127.0.0.0/8 -j ACCEPT'
+          adb shell 'iptables -I OUTPUT 2 -d 10.0.2.0/24 -j ACCEPT'
+          adb shell 'iptables -A OUTPUT -j REJECT'
+          adb shell iptables -S OUTPUT | tail -8
+          echo 'G699_ANDROID_QA_EMULATOR_OUTBOUND_NETWORK_BLOCKED=PASS'
+          adb install android/app/build/outputs/apk/stage10Qa/app-stage10Qa.apk
+          adb shell pm path br.com.megfinancas.app.stage10qa
+          # PT210/PT211: real WebView/IndexedDB but simulated remote boundary.
+          # These checks DO NOT prove a complete Phoenix-to-Postgres transaction.
+          node scripts/meg-stage10-android-emulator-smoke.mjs
+          node scripts/meg-stage10-android-webview-indexeddb-recovery.mjs
+          node scripts/meg-stage10-android-webview-phoenix-financial-qa.mjs
+          echo 'G699_REAL_WEBVIEW_PHOENIX_JOURNAL_SYNTHETIC_REMOTE=PASS'
+          echo 'G699_END_TO_END_PHOENIX_WEBVIEW_JWT_PG17=NOT_YET_PROVEN'
+
+      - name: Preserve QA logs, no production or installed-device actions
+        if: always()
+        run: |
+          echo 'G699_PRODUCTION_ANDROID_STABLE_MAIN_UNTOUCHED=PASS'
+          echo 'G699_EVIDENCE_REQUIRES_REVIEW_BEFORE_ISSUE699_CLOSURE'

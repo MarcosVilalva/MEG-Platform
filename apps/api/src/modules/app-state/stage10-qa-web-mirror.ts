@@ -1,3 +1,4 @@
+import { OPENING_BALANCE_EVENT_PREFIX } from '../finance/opening-balance';
 import { buildNormalizationPreview, normalizationFingerprint } from './normalization-migration-core';
 import { isNormalizedPrimary } from './normalization-migration';
 import { writeBackNormalizedEventsToAppState } from './normalized-primary-writeback';
@@ -101,7 +102,10 @@ export async function mirrorNewMonetaryExpenseToLegacyQa(
     workspaceId,userId:ownerId,revision:result.revision,
   });
   const rows=await tx.financialEvent.findMany({
-    where:{workspaceId,legacyTransactionId:{not:null},archivedAt:null},
+    where:{
+      workspaceId,legacyTransactionId:{not:null},archivedAt:null,
+      NOT:{legacyTransactionId:{startsWith:OPENING_BALANCE_EVENT_PREFIX}},
+    },
     select:{
       legacyTransactionId:true,date:true,description:true,type:true,status:true,
       amount:true,signedAmount:true,notes:true,sourcePayload:true,

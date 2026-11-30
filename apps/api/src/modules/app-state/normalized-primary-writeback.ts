@@ -1,4 +1,5 @@
 import { Prisma, prisma } from '@meg/database';
+import { OPENING_BALANCE_EVENT_PREFIX } from '../finance/opening-balance';
 import { canonical } from './normalization-migration-core';
 
 const NORMALIZATION_METADATA_KEY = '__megNormalization';
@@ -206,11 +207,17 @@ export async function reconcilePrimaryAppStateFromNormalized(
 
     const [events, archived] = await Promise.all([
       tx.financialEvent.findMany({
-        where: { workspaceId, legacyTransactionId: { not: null }, archivedAt: null },
+        where: {
+          workspaceId, legacyTransactionId: { not: null }, archivedAt: null,
+          NOT: { legacyTransactionId: { startsWith: OPENING_BALANCE_EVENT_PREFIX } },
+        },
         include: { paymentMethod: { select: { name: true } } },
       }),
       tx.financialEvent.findMany({
-        where: { workspaceId, legacyTransactionId: { not: null }, archivedAt: { not: null } },
+        where: {
+          workspaceId, legacyTransactionId: { not: null }, archivedAt: { not: null },
+          NOT: { legacyTransactionId: { startsWith: OPENING_BALANCE_EVENT_PREFIX } },
+        },
         select: { legacyTransactionId: true },
       }),
     ]);

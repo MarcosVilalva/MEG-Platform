@@ -1,4 +1,5 @@
-import { prisma } from '@meg/database';
+import { Prisma, prisma } from '@meg/database';
+import { legacyOpeningBalanceFallbackTotal } from './opening-balance';
 import { resolveWorkspaceContext } from '../workspaces/service';
 import { isBenefitFinancialEvent, isPostedFinancialStatus } from './monetary-protection';
 
@@ -78,12 +79,10 @@ export async function getPhoenixBenefitSummary(userId: string, month: string) {
   const { start, end } = monthRange(month);
   const context = await resolveWorkspaceContext(userId);
   const dataOwnerId = context.workspace.ownerId;
-  const [accounts, allEvents, monthEvents] = await Promise.all([
-    prisma.account.findMany({
-      where: { userId: dataOwnerId, type: 'benefit' },
-      select: { openingBalance: true }
-    }),
-    prisma.financialEvent.findMany({
+  const [openingBalance, allEvents, monthEvents] = await prisma.$transaction(async (tx) => Promise.all([
+    // A catalog opening event replaces the account field. Do not sum both.
+    legacyOpeningBalanceFallbackTotal(tx, dataOwnerId, ['benefit']),
+    tx.financialEvent.findMany({
       where: { userId: dataOwnerId, archivedAt: null, date: { lt: end } },
       select: {
         description: true,
@@ -94,7 +93,7 @@ export async function getPhoenixBenefitSummary(userId: string, month: string) {
         paymentMethod: { select: { name: true } }
       }
     }),
-    prisma.financialEvent.findMany({
+    tx.financialEvent.findMany({
       where: { userId: dataOwnerId, archivedAt: null, date: { gte: start, lt: end } },
       select: {
         description: true,
@@ -105,9 +104,7 @@ export async function getPhoenixBenefitSummary(userId: string, month: string) {
         paymentMethod: { select: { name: true } }
       }
     })
-  ]);
-
-  const openingBalance = accounts.reduce((sum, account) => sum + Number(account.openingBalance || 0), 0);
+  ]), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   const realized = allEvents.filter((event) => isBenefitFinancialEvent(event) && isPostedFinancialStatus(event.status));
   const realizedMonth = monthEvents.filter((event) => isBenefitFinancialEvent(event) && isPostedFinancialStatus(event.status));
   const balance = realized.reduce((sum, event) => sum + Number(event.signedAmount), openingBalance);

@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { prisma } from '@meg/database';
+import { createBenefitEventProtected, updateBenefitEventProtected } from './src/modules/finance/benefit-event-mutation';
+
+const url=new URL(process.env.DATABASE_URL||'');
+assert.equal(process.env.NODE_ENV,'test');
+assert.equal(process.env.MEG_STAGE10_ISOLATED_PG,'1');
+assert.equal(url.hostname,'127.0.0.1');
+assert.equal(url.port,'55522');
+assert.equal(url.pathname,'/meg_stage10_sandbox');
+const ws=await prisma.workspace.findUniqueOrThrow({where:{slug:'g699-identity-qa'},select:{id:true,ownerId:true}});
+const account=await prisma.account.findFirstOrThrow({where:{userId:ws.ownerId,type:'benefit',isActive:true}});
+const method=await prisma.paymentMethod.findFirstOrThrow({where:{userId:ws.ownerId,name:'Verocard',isActive:true}});
+const category=await prisma.category.findFirstOrThrow({where:{userId:ws.ownerId,type:'income',isActive:true,name:'G699 QA Recarga Verocard'}});
+const params={type:'income' as const,date:'2026-11-29',accountId:account.id,paymentMethodId:method.id,categoryId:category.id};
+try{
+ const createId=randomUUID();
+ const a=await createBenefitEventProtected(ws.ownerId,{...params,description:'G699 chain create '+randomUUID().slice(0,8),amount:2.11,operationId:createId});
+ assert.equal(a.status,'paid');
+ const update1=randomUUID();
+ const b=await updateBenefitEventProtected(ws.ownerId,a.id,{...params,description:'G699 chain update one',amount:3.22,operationId:update1});
+ const update2=randomUUID();
+ const c=await updateBenefitEventProtected(ws.ownerId,a.id,{...params,description:'G699 chain update two',amount:4.33,operationId:update2});
+ assert.equal(a.id,b.id);assert.equal(b.id,c.id);
+ const audits=await prisma.auditLog.findMany({where:{entity:'FinancialEvent',entityId:a.id},orderBy:[{createdAt:'asc'},{id:'asc'}]});
+ assert.equal(audits.length,3);
+ assert.deepEqual(audits.map(x=>x.action),['BENEFIT_EVENT_CREATED','BENEFIT_EVENT_UPDATED','BENEFIT_EVENT_UPDATED']);
+ const payloads=audits.map(x=>JSON.parse(x.metadata||'{}'));
+ assert.equal(payloads[0].context.operationId,createId);
+ assert.equal(payloads[1].context.operationId,update1);
+ assert.equal(payloads[2].context.operationId,update2);
+ assert.equal(payloads[1].before.id,payloads[0].after.id);
+ assert.equal(payloads[2].before.id,payloads[1].after.id);
+ const receipts=await prisma.cloudMutationReceipt.findMany({where:{workspaceId:ws.id,operationId:{in:[createId,update1,update2]}}});
+ assert.equal(receipts.length,3);
+ assert.deepEqual(receipts.map(x=>x.mutationType).sort(),['BENEFIT_EVENT_CREATE','BENEFIT_EVENT_UPDATE','BENEFIT_EVENT_UPDATE']);
+ console.log('G699_REAL_BENEFIT_TWO_SUCCESSIVE_EDITS_AUDIT_CHAIN_RECEIPTS=PASS');
+ console.log('G699_AUDIT_CHAIN_CREATED_UPDATED_AT='+audits.map(x=>x.createdAt.toISOString()).join(','));
+}finally{await prisma.$disconnect()}

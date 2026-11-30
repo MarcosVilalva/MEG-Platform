@@ -37,6 +37,17 @@ import {
   recordNormalizationRuntimeStatus,
 } from './modules/app-state/normalization-migration';
 import { reconcilePrimaryAppStateFromNormalized } from './modules/app-state/normalized-primary-writeback';
+import { assertOperationIdentityReady } from './modules/app-state/operation-identity-ready';
+import { purgeExpiredMutationReceipts } from './modules/app-state/operation-identity-cleanup';
+
+// The unique identity registry is enforced in PostgreSQL. A duplicate receipt
+// INSERT rolls back the entire financial transaction and is a permanent 409,
+// never a retryable 500. Other HTTP errors keep Fastify-compatible semantics.
+function isConsumedIdentityUniqueError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { code?: string; meta?: { modelName?: string } };
+  return e.code === 'P2002' && e.meta?.modelName === 'CloudMutationReceipt';
+}
 
 const app = Fastify({
   bodyLimit: 25 * 1024 * 1024,
@@ -48,6 +59,22 @@ const app = Fastify({
 let dataRepair: { status: 'pending' | 'completed'; scanned: number; repaired: number; issues: number } = {
   status: 'pending', scanned: 0, repaired: 0, issues: 0
 };
+
+app.setErrorHandler((error, _request, reply) => {
+  if (isConsumedIdentityUniqueError(error)) {
+    return reply.status(409).send({ error: 'OPERATION_ID_REUSED', retryable: false });
+  }
+  const typedError = error instanceof Error ? error : new Error('UNKNOWN_API_ERROR');
+  const possibleStatus = (typedError as Error & { statusCode?: unknown }).statusCode;
+  const reportedStatus = typeof possibleStatus === 'number' ? possibleStatus : 500;
+  const status = reportedStatus >= 400 && reportedStatus < 600 ? reportedStatus : 500;
+  if (status >= 500) app.log.error(error, 'Unhandled API error');
+  return reply.status(status).send({
+    statusCode: status,
+    error: status >= 500 ? 'Internal Server Error' : typedError.name,
+    message: status >= 500 ? 'Internal Server Error' : typedError.message,
+  });
+});
 
 registerSecurityHeaders(app);
 
@@ -135,6 +162,11 @@ process.on('SIGINT', () => void shutdown('SIGINT'));
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
 try {
+  // Activated identity protection is required before ANY financial HTTP write.
+  // A missing trigger or unexpectedly rotated HMAC key prevents startup.
+  if (config.isProduction || process.env.MEG_OPERATION_IDENTITY_ENFORCE_QA === '1') {
+    await assertOperationIdentityReady();
+  }
   await app.listen({ port: config.port, host: config.host });
   // Abra a porta HTTP primeiro: health/login não devem esperar rotinas de
   // manutenção, principalmente depois de um cold start do plano gratuito.
@@ -165,6 +197,27 @@ try {
       .finally(() => { financialMaintenanceRunning = false; });
   }, 6 * 60 * 60 * 1000);
   financialMaintenanceTimer.unref();
+
+  // The 45-day receipt-body window must actually be enforced. The durable
+  // operation identity is stored separately and survives this cleanup.
+  // Activation is mandatory in production and explicit in isolated QA only.
+  if (config.isProduction || process.env.MEG_OPERATION_IDENTITY_ENFORCE_QA === '1') {
+    let receiptSweepRunning = false;
+    const sweepReceipts = async () => {
+      if (receiptSweepRunning) return;
+      receiptSweepRunning = true;
+      try {
+        // Bounded work to avoid monopolizing the API at cold start.
+        const result = await purgeExpiredMutationReceipts(200);
+        if (result.purged) app.log.info(result, 'Expired receipt bodies purged; identities retained');
+      } catch (error) {
+        app.log.error(error, 'Identity-protected receipt purge failed closed');
+      } finally { receiptSweepRunning = false; }
+    };
+    void sweepReceipts();
+    const receiptPurgeTimer = setInterval(() => void sweepReceipts(), 6 * 60 * 60 * 1000);
+    receiptPurgeTimer.unref();
+  }
 
   void ensurePrimaryWorkspace()
     .then(async (workspace) => {

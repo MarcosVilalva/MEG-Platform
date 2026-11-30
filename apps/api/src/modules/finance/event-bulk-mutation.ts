@@ -7,6 +7,10 @@ import { financialAmountValues, enteredAmountFromStored } from './amount-sign';
 import { assertActiveCatalogReferences } from './catalog-scope';
 import { serializableFinancialTransaction } from './monetary-protection';
 import { FinancialEventMutationError } from './event-mutation';
+import { assertNoProtectedFinancialEventMutation } from './service';
+import { assertA17GenericMutationAllowed, A17ReviewError } from './suspected-duplicates-review';
+import { isBenefitPaymentMethod } from './financial-policy';
+import { assertEventMutationsPreserveMonetaryBalance, FinancialBalanceMutationError } from './event-edit-balance';
 
 type Tx = Prisma.TransactionClient;
 type JsonRecord = Record<string, unknown>;
@@ -120,6 +124,20 @@ async function readEditableEvents(tx: Tx, userId: string, ids: string[]) {
   if (linked.length) {
     throw new FinancialEventMutationError('FINANCIAL_EVENT_LINKED_DOMAIN', { ids: linked });
   }
+  // Bulk endpoints must enforce the SAME domain boundaries as single edits.
+  // Reject the whole batch before mutating any event or ledger entry.
+  for (const event of events) {
+    try {
+      await assertA17GenericMutationAllowed(tx, event);
+      await assertNoProtectedFinancialEventMutation(tx, event);
+    } catch (error) {
+      if (error instanceof A17ReviewError
+        || (error instanceof Error && error.message === 'FINANCIAL_EVENT_LINKED_DOMAIN')) {
+        throw new FinancialEventMutationError('FINANCIAL_EVENT_LINKED_DOMAIN', { ids: [event.id] });
+      }
+      throw error;
+    }
+  }
 
   return events;
 }
@@ -209,7 +227,51 @@ export async function updateFinancialEventsBulkProtected(userId: string, rawInpu
 
       const before = await readEditableEvents(tx, dataOwnerId, ids);
       assertExpectedEventVersions(before, input.expectedUpdatedAtById);
+      // The benefit writer alone may attach Verocard or a Benefit account.
+      const [targetAccount, targetMethod] = await Promise.all([
+        input.changes.accountId
+          ? tx.account.findFirst({ where: { id: input.changes.accountId, userId: dataOwnerId }, select: { type: true } })
+          : Promise.resolve(null),
+        input.changes.paymentMethodId
+          ? tx.paymentMethod.findFirst({ where: { id: input.changes.paymentMethodId, userId: dataOwnerId }, select: { name: true } })
+          : Promise.resolve(null),
+      ]);
+      if (String(targetAccount?.type || '').toLowerCase() === 'benefit'
+        || isBenefitPaymentMethod(targetMethod?.name)) {
+        throw new FinancialEventMutationError('BENEFIT_CONTRACT_REQUIRED');
+      }
+      if (input.changes.status && !isPosted(input.changes.status)) {
+        const paid = before.filter((event) => event.type === 'expense'
+          && isPosted(event.status) && event.ledgerEntries.length > 0);
+        if (paid.length) {
+          throw new FinancialEventMutationError('FINANCIAL_EVENT_REVERSAL_REQUIRES_CANONICAL_WRITER', {
+            ids: paid.map((event) => event.id),
+          });
+        }
+      }
       const date = input.changes.date ? new Date(input.changes.date) : undefined;
+      try {
+        await assertEventMutationsPreserveMonetaryBalance(tx, dataOwnerId, before.map((event) => {
+          const nextType = input.changes.type ?? event.type;
+          const entered = input.changes.amount !== undefined
+            ? input.changes.amount : enteredAmountFromStored(event.type, Number(event.signedAmount));
+          return {
+            before: event,
+            after: {
+              accountId: input.changes.accountId !== undefined ? input.changes.accountId : event.accountId,
+              date: date ?? event.date,
+              status: input.changes.status ?? event.status,
+              signedAmount: financialAmountValues(nextType, entered).signedAmount,
+              archivedAt: event.archivedAt,
+            },
+          };
+        }));
+      } catch (error) {
+        if (error instanceof FinancialBalanceMutationError) {
+          throw new FinancialEventMutationError(error.code, error.details);
+        }
+        throw error;
+      }
 
       for (const event of before) {
         const nextType = input.changes.type || event.type;
@@ -322,6 +384,21 @@ export async function archiveFinancialEventsBulkProtected(userId: string, rawInp
       const before = await readEditableEvents(tx, dataOwnerId, ids);
       assertExpectedEventVersions(before, input.expectedUpdatedAtById);
       const archivedAt = new Date();
+      try {
+        await assertEventMutationsPreserveMonetaryBalance(tx, dataOwnerId,
+          before.map((event) => ({
+            before: event,
+            after: {
+              accountId: event.accountId, date: event.date,
+              status: 'archived', signedAmount: event.signedAmount, archivedAt,
+            },
+          })));
+      } catch (error) {
+        if (error instanceof FinancialBalanceMutationError) {
+          throw new FinancialEventMutationError(error.code, error.details);
+        }
+        throw error;
+      }
       await tx.ledgerEntry.deleteMany({ where: { eventId: { in: ids } } });
 
       for (const event of before) {

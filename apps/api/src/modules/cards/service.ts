@@ -1,6 +1,6 @@
 import { Prisma, prisma } from '@meg/database';
 import {cardPurchaseInstallmentRows} from './purchase-cycle-canonical';
-import { mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
+import { isConsumedOperationIdentity, mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
 import { recordFinancialAudit } from '../finance/audit';
 import { buildCanonicalCardStatement, cardInstallmentRemaining, legacyCardStatementEffect } from '../finance/card-statement-canonical';
 import {
@@ -48,7 +48,7 @@ function replayCardMutationResponse(response: unknown) {
 function text(value: unknown) { return typeof value === 'string' ? value.trim() : ''; }
 function number(value: unknown) { const parsed = Number(value); return Number.isFinite(parsed) ? parsed : 0; }
 function key(value: unknown) { return text(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase(); }
-function legacyState(value: unknown) {
+export function legacyState(value: unknown) {
   const state = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const catalogs = state.catalogs && typeof state.catalogs === 'object' ? state.catalogs as Record<string, unknown> : {};
   return {
@@ -104,7 +104,7 @@ export async function migrateLegacyCardsForAllWorkspaces() {
   return { scanned: workspaces.length, created };
 }
 
-function legacyPurchasesForCard(card: { name: string }, legacy: ReturnType<typeof legacyState>) {
+export function legacyPurchasesForCard(card: { name: string }, legacy: ReturnType<typeof legacyState>) {
   const aliases = new Set([
     key(card.name),
     ...legacy.cards
@@ -344,6 +344,9 @@ export async function createCardPurchaseProtected(userId: string, input: {
         if (previous.requestHash !== requestHash) throw new CardDomainError('OPERATION_ID_REUSED');
         return replayCardMutationResponse(previous.response);
       }
+      if (await isConsumedOperationIdentity(tx, shared.workspaceId, input.operationId)) {
+        throw new CardDomainError('OPERATION_ID_REUSED');
+      }
     }
 
     const card = await tx.creditCard.findFirst({ where: { id: input.cardId, userId: shared.ownerId, isActive: true } });
@@ -457,6 +460,9 @@ export async function payCardStatementProtected(userId: string, cardId: string, 
       if (previous) {
         if (previous.requestHash !== requestHash) throw new CardDomainError('OPERATION_ID_REUSED');
         return replayCardMutationResponse(previous.response);
+      }
+      if (await isConsumedOperationIdentity(tx, shared.workspaceId, input.operationId)) {
+        throw new CardDomainError('OPERATION_ID_REUSED');
       }
     }
 

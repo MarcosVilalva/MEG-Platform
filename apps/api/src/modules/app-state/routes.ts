@@ -7,7 +7,7 @@ import { assertWorkspaceWriteAccess } from '../platform-admin/service';
 import { applyTransactionPatch } from './transaction-patch';
 import { canonical } from './normalization-migration-core';
 import { buildMutationConfirmation } from './mutation-confirmation';
-import { findMutationReceipt, mutationRequestHash, receiptCreateData } from './mutation-receipt';
+import { findMutationReceipt, isConsumedOperationIdentity, mutationRequestHash, receiptCreateData } from './mutation-receipt';
 import {
   activateNormalizationPrimary,
   applyNormalizationShadow,
@@ -311,6 +311,9 @@ export async function appStateRoutes(app: FastifyInstance) {
           }
           return {status:200, body:{...(prior.response as Record<string,unknown>),replayed:true}};
         }
+        if (await isConsumedOperationIdentity(tx, context.workspaceId, operationId)) {
+          return {status:409,body:{error:'OPERATION_ID_REUSED',operationId,retryable:false}};
+        }
 
         const current = await tx.appState.findUnique({
           where:{workspaceId:context.workspaceId},
@@ -417,7 +420,7 @@ export async function appStateRoutes(app: FastifyInstance) {
         // Uma segunda tentativa concorrente pode ter sido confirmada primeiro.
         const prior = await findMutationReceipt(context.workspaceId,operationId,requestHash);
         if (prior?.conflict) return reply.status(409).send({
-          error:'OPERATION_ID_REUSED',operationId,
+          error:'OPERATION_ID_REUSED',operationId,retryable:false,
         });
         if (prior?.response) {
           return {...(prior.response as Record<string,unknown>),replayed:true};

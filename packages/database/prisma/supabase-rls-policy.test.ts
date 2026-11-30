@@ -5,6 +5,12 @@ const schema = readFileSync(new URL('./schema.prisma', import.meta.url), 'utf8')
 const sql = readFileSync(new URL('./supabase-rls-hardening.sql', import.meta.url), 'utf8');
 const executableSql = sql.replace(/^\s*--.*$/gm, '');
 
+// A reference in ALTER TABLE does not prove inclusion in the REVOKE list.
+const revokeSection = executableSql.match(
+  /REVOKE SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN\s+ON TABLE([\s\S]*?)FROM anon, authenticated, service_role;/,
+)?.[1];
+assert.ok(revokeSection, 'REVOKE explícito de todas as tabelas é obrigatório');
+
 const models = [...schema.matchAll(/^model\s+(\w+)/gm)].map((match) => match[1]);
 assert.ok(models.length > 0, 'schema.prisma deve conter modelos protegidos');
 
@@ -15,8 +21,8 @@ for (const model of models) {
     `RLS deve ser habilitado explicitamente em ${model}`,
   );
   assert.match(
-    sql,
-    new RegExp(`public\\."${model}"`),
+    revokeSection,
+    new RegExp(`(?:^|\\s)public\\.\"${model}\"(?:\\s|,|$)`),
     `A lista de REVOKE deve incluir ${model}`,
   );
 }

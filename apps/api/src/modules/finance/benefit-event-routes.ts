@@ -33,7 +33,7 @@ function benefitError(reply: FastifyReply, error: unknown) {
       : 400;
   return reply.code(status).send({
     error: error.code,
-    ...(status === 403 ? { retryable: false } : {}),
+    ...(status === 403 || error.code === 'OPERATION_ID_REUSED' ? { retryable: false } : {}),
     ...(error.details || {}),
   });
 }

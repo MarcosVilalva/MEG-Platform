@@ -97,7 +97,7 @@ function mutationError(reply: FastifyReply, error: unknown) {
   if (!(error instanceof FinancialEventMutationError)) throw error;
   const status = error.code === 'FINANCIAL_EVENT_NOT_FOUND'
     ? 404
-    : ['OPERATION_ID_REUSED', 'FINANCIAL_EVENT_STALE_VERSION'].includes(error.code)
+    : ['OPERATION_ID_REUSED', 'FINANCIAL_EVENT_STALE_VERSION', 'FINANCIAL_EVENT_LINKED_DOMAIN', 'BENEFIT_CONTRACT_REQUIRED', 'FINANCIAL_EVENT_REVERSAL_REQUIRES_CANONICAL_WRITER', 'INSUFFICIENT_ACCOUNT_BALANCE', 'ACCOUNT_BALANCE_WINDOW_TOO_LARGE'].includes(error.code)
       ? 409
       : 400;
   return reply.code(status).send({ error: error.code, ...(error.details || {}) });

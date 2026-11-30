@@ -1,3 +1,4 @@
+import { OPENING_BALANCE_EVENT_PREFIX } from './opening-balance';
 import { Prisma, prisma } from '@meg/database';
 import { mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
 import { isNormalizedPrimary } from '../app-state/normalization-migration';
@@ -183,7 +184,10 @@ export async function updateStage10QaMonetaryExpense(actorId:string,eventId:stri
     workspaceId,userId:ownerId,revision:mirror.revision,
    });
    const rows=await tx.financialEvent.findMany({
-    where:{workspaceId,legacyTransactionId:{not:null},archivedAt:null},
+    where:{
+      workspaceId,legacyTransactionId:{not:null},archivedAt:null,
+      NOT:{legacyTransactionId:{startsWith:OPENING_BALANCE_EVENT_PREFIX}},
+    },
     select:{
      legacyTransactionId:true,date:true,description:true,type:true,status:true,
      amount:true,signedAmount:true,notes:true,sourcePayload:true,amountBehavior:true,

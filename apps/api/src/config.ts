@@ -9,6 +9,7 @@ const environmentSchema = z.object({
   CORS_ORIGINS: z.string().default('http://localhost:5173'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   JWT_SECRET: z.string().min(32).default('development-only-change-this-jwt-secret-now'),
+  MEG_OPERATION_ID_HMAC_KEY: z.string().min(32).optional(),
   ADMIN_EMAIL: z.string().email().default('m_vilalva@hotmail.com'),
   RESEND_API_KEY: z.string().optional(),
   NOTIFICATION_EMAIL_FROM: z.string().default('MEG Finanças <onboarding@resend.dev>'),
@@ -36,6 +37,14 @@ if (!parsed.success) {
 }
 
 const values = parsed.data;
+// Must be a stable, independent secret for the lifespan of the workspace.
+// A change requires an explicit key-rotation migration before activation.
+if (values.NODE_ENV === 'production' &&
+    (!values.MEG_OPERATION_ID_HMAC_KEY || values.MEG_OPERATION_ID_HMAC_KEY === values.JWT_SECRET)) {
+  console.error('MEG_OPERATION_ID_HMAC_KEY must be set and independent of JWT_SECRET in production.');
+  process.exit(1);
+}
+
 const derivedAlexaSkillSecret = values.NOTIFICATION_CRON_SECRET
   ? deriveAlexaSkillSecret(values.NOTIFICATION_CRON_SECRET)
   : undefined;
@@ -51,6 +60,8 @@ export const config = {
   host: values.HOST,
   logLevel: values.LOG_LEVEL,
   jwtSecret: values.JWT_SECRET,
+  operationIdentityHmacKey: values.MEG_OPERATION_ID_HMAC_KEY || 'development-test-only-identity-secret-not-for-production-v1',
+  operationIdentityKeyVersion: 1,
   adminEmail: values.ADMIN_EMAIL,
   resendApiKey: values.RESEND_API_KEY,
   notificationEmailFrom: values.NOTIFICATION_EMAIL_FROM,

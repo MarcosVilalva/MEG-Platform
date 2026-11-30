@@ -1,5 +1,5 @@
 import { Prisma, prisma, UserRole, UserStatus } from '@meg/database';
-import { mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
+import { isConsumedOperationIdentity, mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
 import { writeBackNormalizedEventsToAppState } from '../app-state/normalized-primary-writeback';
 import { resolveWorkspaceContext } from '../workspaces/service';
 import { recordFinancialAudit } from './audit';
@@ -241,6 +241,10 @@ export async function updateBenefitEventProtected(
         if (previous.requestHash !== requestHash) throw new BenefitEventMutationError('OPERATION_ID_REUSED');
         return replayResponse(previous.response);
       }
+      // An expired or purged receipt does not release this operationId.
+      if (await isConsumedOperationIdentity(tx, workspace.workspaceId, input.operationId)) {
+        throw new BenefitEventMutationError('OPERATION_ID_REUSED');
+      }
 
       const before = await tx.financialEvent.findFirst({
         where: { id: eventId, userId: dataOwnerId, archivedAt: null },
@@ -398,6 +402,9 @@ export async function createBenefitEventProtected(
       if (previous) {
         if (previous.requestHash !== requestHash) throw new BenefitEventMutationError('OPERATION_ID_REUSED');
         return replayResponse(previous.response);
+      }
+      if (await isConsumedOperationIdentity(tx, workspace.workspaceId, input.operationId)) {
+        throw new BenefitEventMutationError('OPERATION_ID_REUSED');
       }
 
       const [account, paymentMethod, category] = await Promise.all([

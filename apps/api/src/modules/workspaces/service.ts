@@ -31,6 +31,20 @@ export async function createWorkspaceForOwner(userId: string, name: string, pend
     }
   });
   await ensureWorkspaceSubscription(workspace.id, pendingApproval ? LicenseStatus.PENDING : LicenseStatus.ACTIVE, planCode);
+  // A workspace created from empty state must become normalized-primary BEFORE
+  // its first catalog/event write. Never invoke shadow reconstruction over
+  // existing canonical IDs, receipts or ledger. Legacy workspaces are untouched.
+  const { normalizationPreview, activateNormalizationPrimary } = await import('../app-state/normalization-migration');
+  const preview = await normalizationPreview(workspace.id, userId);
+  if (preview.source.sourceCount !== 0 || preview.normalized.count !== 0 || !preview.reconciled) {
+    throw new Error('NEW_WORKSPACE_NORMALIZATION_NOT_EMPTY');
+  }
+  const owner = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+  const initialAdminWorkspace = owner?.email.trim().toLowerCase() === config.adminEmail.trim().toLowerCase();
+  await activateNormalizationPrimary(workspace.id, userId, {
+    automatic: true,
+    recordRuntimeStatus: initialAdminWorkspace,
+  });
   return workspace;
 }
 

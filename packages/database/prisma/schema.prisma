@@ -112,6 +112,7 @@ model Workspace {
   cardLimitControls CardLimitControl[]
   invoices WorkspaceInvoice[]
   mutationReceipts CloudMutationReceipt[]
+  consumedOperationIdentities ConsumedOperationIdentity[]
   financialEvents FinancialEvent[]
 }
 
@@ -123,6 +124,11 @@ model CloudMutationReceipt {
   mutationType String
   revision     Int
   response     Json
+  // Nullable only for historic receipts before the controlled backfill.
+  // Activated protection rejects every new receipt that omits these fields.
+  identityDigest String? @db.VarChar(64)
+  identityKeyVersion Int?
+  identityKeyFingerprint String? @db.VarChar(64)
   createdAt    DateTime @default(now())
   expiresAt    DateTime
 
@@ -131,6 +137,30 @@ model CloudMutationReceipt {
   @@unique([workspaceId, operationId])
   @@index([expiresAt])
   @@index([workspaceId, createdAt])
+}
+
+// MEG-IDEMPOTENCY-V1. No operationId, request body, financial amount,
+// category, bank account, or response is retained here.
+model ConsumedOperationIdentity {
+  id               String   @id @default(cuid())
+  workspaceId      String
+  identityDigest   String   @db.VarChar(64)
+  keyVersion       Int      @default(1)
+  firstCommittedAt DateTime @default(now())
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, keyVersion, identityDigest], map: "ConsumedOperationIdentity_workspace_key_unique")
+  @@index([workspaceId, firstCommittedAt])
+}
+
+// Singleton guard: changing the HMAC key without an explicit migration
+// would invalidate the uniqueness of all existing identities.
+model OperationIdentityKeyGuard {
+  id             String   @id
+  keyVersion     Int
+  keyFingerprint String   @db.VarChar(64)
+  installedAt    DateTime @default(now())
 }
 
 model WorkspaceMember {

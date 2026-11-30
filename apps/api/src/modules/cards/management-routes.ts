@@ -4,6 +4,7 @@ import { Prisma, prisma } from '@meg/database';
 import { serializableFinancialTransaction } from '../finance/monetary-protection';
 import { cardInstallmentRemaining } from '../finance/card-statement-canonical';
 import { resolveWorkspaceContext } from '../workspaces/service';
+import { assertCardDeactivationAllowed, CardOpenObligationsError } from './card-deactivation-protection';
 import { mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
 
 const readRoles = ['ADMIN', 'MANAGER', 'OPERATOR', 'VIEWER'] as const;
@@ -34,7 +35,7 @@ const cardMutationMetaSchema = z.object({
 
 type Tx = Prisma.TransactionClient;
 
-class CardManagementError extends Error {
+export class CardManagementError extends Error {
   constructor(public readonly statusCode: number, public readonly code: string, public readonly details?: unknown) {
     super(code);
   }
@@ -129,7 +130,7 @@ function auditMetadata(input: { before: unknown; after: unknown; workspaceId: st
   });
 }
 
-async function assertUniqueCardName(tx: Tx, ownerId: string, name: string, ignoreId?: string) {
+export async function assertUniqueCardName(tx: Tx, ownerId: string, name: string, ignoreId?: string) {
   const cards = await tx.creditCard.findMany({
     where: { userId: ownerId },
     select: { id: true, name: true, isActive: true },
@@ -298,7 +299,13 @@ export async function cardManagementRoutes(app: FastifyInstance) {
           if (!before) throw new CardManagementError(404, 'CARD_NOT_FOUND');
           assertFreshCard(before.updatedAt, expectedUpdatedAt);
           if (!before.isActive) return { ...before, idempotentReplay: true };
-          const after = await tx.creditCard.update({ where: { id: before.id }, data: { isActive: false } });
+          await assertCardDeactivationAllowed(tx, ownerId, context.workspaceId, before);
+          const updated = await tx.creditCard.updateMany({
+            where: { id: before.id, userId: ownerId, isActive: true },
+            data: { isActive: false },
+          });
+          if (updated.count !== 1) throw new CardManagementError(409, 'CARD_CHANGED_RETRY');
+          const after = await tx.creditCard.findUniqueOrThrow({ where: { id: before.id } });
           await writeAudit(tx, {
             actorId: request.user.sub,
             entityId: before.id,
@@ -312,6 +319,9 @@ export async function cardManagementRoutes(app: FastifyInstance) {
       });
       return reply.send(result);
     } catch (error) {
+      if (error instanceof CardOpenObligationsError) {
+        return reply.code(409).send({ error: error.code, details: error.details });
+      }
       if (error instanceof CardManagementError) return reply.code(error.statusCode).send({ error: error.code, details: error.details });
       throw error;
     }
