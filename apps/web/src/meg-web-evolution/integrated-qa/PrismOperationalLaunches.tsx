@@ -194,6 +194,10 @@ export default function PrismOperationalLaunches({
   let requestIssued=false;
   try{
    const payload=toQaMonetaryExpense(draft,catalogs);
+   // Defesa adicional antes de qualquer PATCH: mesmas restrições da API QA.
+   if(payload.accountId!==current.accountId||payload.date!==current.date.slice(0,10)||payload.status!==current.status){
+    setNotice('Conta, data e situação são protegidas nesta edição. Nenhuma alteração foi enviada.');return;
+   }
    const fingerprint=JSON.stringify({id:editId,payload,updatedAt:current.updatedAt});
    if(!lastEditRef.current||lastEditRef.current.fingerprint!==fingerprint){
      lastEditRef.current={fingerprint,operationId:globalThis.crypto.randomUUID()};
@@ -420,6 +424,7 @@ export default function PrismOperationalLaunches({
   {overlay==='edit'&&!historicalWorkbenchReady&&catalogs&&editDraft&&<ExpenseForm
    key={'prism-read-'+editId} mode="edit" catalogs={catalogs}
    initialDraft={editDraft} searchHistorySuggestions={searchHistorySuggestions}
+   qaMonetaryRestricted
    readOnlyRealData={!qaWriteReady} saveEnabled={qaWriteReady&&!qaSaving&&!qaEditBlocked
      &&readData?.events.find(event=>event.id===editId)?.sourcePayload?.__megStage10QaSource==='web-monetary-create-v1'}
    onRequestSave={editQaExpense}

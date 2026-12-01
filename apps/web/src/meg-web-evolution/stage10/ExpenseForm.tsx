@@ -32,6 +32,8 @@ export type ExpenseFormProps={
  mode?:'create'|'edit';initialDraft?:ExpenseDraft;
  /** PT65: manter campos financeiros sem writer específico bloqueados na edição histórica. */
  historicalRestricted?:boolean;
+ /** Espelha exclusivamente as restrições do writer QA de edição monetária. */
+ qaMonetaryRestricted?:boolean;
  /** Rótulos neutros para o caminho real de consulta, mantendo QA original por padrão. */
  readOnlyRealData?:boolean;
 };
@@ -106,8 +108,10 @@ function EditCloseGlyph(){
   <path d="M5 5 19 19M19 5 5 19"/>
  </svg>;
 }
-export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,schedule,onBack,onRequestSave,saveEnabled=false,mode='create',initialDraft,historicalRestricted=false,readOnlyRealData=false}:ExpenseFormProps){
+export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,schedule,onBack,onRequestSave,saveEnabled=false,mode='create',initialDraft,historicalRestricted=false,qaMonetaryRestricted=false,readOnlyRealData=false}:ExpenseFormProps){
  const isEdit=mode==='edit';
+ const qaScopeLocked=isEdit&&qaMonetaryRestricted;
+ const scopeLocked=historicalRestricted||qaScopeLocked;
  const [draft,setDraft]=useState<ExpenseDraft>(()=>initialDraft??EMPTY_EXPENSE_DRAFT);
  const [money,setMoney]=useState<BRLInput>(()=>initialDraft?.amountInput?brlFromPasted(initialDraft.amountInput):EMPTY_BRL_INPUT);
  const [dateText,setDateText]=useState(()=>initialDraft?.date?dateBR(initialDraft.date):'');
@@ -200,12 +204,14 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
  useEffect(()=>{
   // Catálogo ativo pode chegar após a seleção de Paga ou mudar em sessão.
   // Com uma só conta, preenche automaticamente; com várias, não presume escolha.
-  if(!showSettlementAccount)return;
+  if(scopeLocked||!showSettlementAccount)return;
   const selectedValid=accounts.some(a=>a.id===draft.accountId);
   const expected=selectedValid?draft.accountId:accounts.length===1?accounts[0].id:'';
   if(draft.accountId!==expected)setDraft(old=>({...old,accountId:expected}));
- },[showSettlementAccount,accounts,draft.accountId]);
+ },[showSettlementAccount,accounts,draft.accountId,scopeLocked]);
  function selectSuggestion(s:(typeof suggestions)[number]){
+  // Na edição restrita, autocomplete não substitui vínculos do lançamento existente.
+  if(scopeLocked){patch('description',normalizeFinancialTextInput(s.description));setSuggestionsOpen(false);return;}
   const categoryId=categories.some(x=>x.id===s.categoryId)?s.categoryId??'':'';
   // Regra consolidada 8: a seleção recupera a conta histórica SOMENTE
   // se ela continua ativa e autorizada no catálogo deste workspace.
@@ -224,6 +230,7 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
   setSuggestionsOpen(false);
  }
  function changeMoney(next:BRLInput){
+  if(scopeLocked&&next.negative!==Boolean(initialDraft?.amountInput.startsWith('-')))return;
   setMoney(next);patch('amountInput',brlSignedDecimal(next)??'');
  }
  function moneyKeys(event:KeyboardEvent<HTMLInputElement>){
@@ -247,6 +254,7 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
    <nav className="meg-t10-expense-mobile-nav" aria-label="Etapas do formulário">
     {([['data','Dados'],['payment','Pagamento'],['summary','Resumo']] as const).map(([value,label])=><button type="button" key={value} aria-current={mobileStep===value?'step':undefined} onClick={()=>setMobileStep(value)}>{label}</button>)}
    </nav>
+   {qaScopeLocked&&<p role="status" className="meg-t10-expense-checkline">Conta, data, situação, modalidade e sinal permanecem protegidos nesta edição. Descrição, categoria, forma de pagamento, valor e observações podem ser editados conforme a validação da API.</p>}
    {historicalRestricted&&<p role="status" className="meg-t10-expense-checkline">Edição histórica: descrição, observações e valor de despesa paga são editáveis. Conta, categoria, data, status, forma de pagamento e parcelas permanecem protegidos até a homologação das respectivas regras.</p>}
    <div className="meg-t10-expense-grid">
     <section className={'meg-t10-expense-panel meg-t10-expense-primary'+(mobileStep==='data'?' is-step':'')} aria-label="Dados da despesa">
@@ -266,8 +274,8 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
       {categories.length>5&&<button type="button" className="meg-t10-expense-category" aria-label="Mais categorias" disabled={historicalRestricted} onClick={()=>setCategoryPicker(true)}><Icon name="menu"/><span>Mais</span></button>}
      </div>
      <fieldset className="meg-t10-expense-choice meg-t10-expense-modality"><legend>Modalidade de pagamento *</legend>
-      <button type="button" aria-pressed={!isCredit} disabled={historicalRestricted} onClick={()=>chooseModality('cash')}><Icon name="card"/> À vista</button>
-      <button type="button" aria-pressed={isCredit} disabled={historicalRestricted} onClick={()=>chooseModality('credit')}><Icon name="card"/> Crédito</button>
+      <button type="button" aria-pressed={!isCredit} disabled={scopeLocked} onClick={()=>chooseModality('cash')}><Icon name="card"/> À vista</button>
+      <button type="button" aria-pressed={isCredit} disabled={scopeLocked} onClick={()=>chooseModality('credit')}><Icon name="card"/> Crédito</button>
      </fieldset>
      {!isCredit&&<div className="meg-t10-expense-method-field">
       <label htmlFor={formId+'method'}><Icon name="card"/> Forma de pagamento *</label>
@@ -279,7 +287,7 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
 
      {showSettlementAccount&&<div className="meg-t10-expense-settlement-account">
       <label htmlFor={formId+'account'}><Icon name="card"/> Conta de saída do recurso *</label>
-      <select id={formId+'account'} value={draft.accountId} disabled={historicalRestricted} onChange={e=>patch('accountId',e.target.value)}><option value="">SELECIONE A CONTA</option>{accounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select>
+      <select id={formId+'account'} value={draft.accountId} disabled={scopeLocked} onChange={e=>patch('accountId',e.target.value)}><option value="">SELECIONE A CONTA</option>{accounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select>
       {accounts.length===1&&<small>Conta monetária única preenchida automaticamente.</small>}
       {accounts.length===0&&<small role="status">Nenhuma conta monetária ativa disponível.</small>}
      </div>}
@@ -289,30 +297,30 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
       <div className="meg-t10-expense-date-block">
      <label htmlFor={formId+'date'}><Icon name="calendar"/> Data do lançamento *</label>
      <div className="meg-t10-expense-date-entry">
-      <input id={formId+'date'} type="text" inputMode="numeric" autoComplete="off" maxLength={10} placeholder="DD/MM/AAAA" value={dateText} disabled={historicalRestricted} aria-invalid={dateError} aria-describedby={formId+'datehint'} onChange={e=>{setDateText(formatEntryDateTyping(e.target.value));patch('date','');setDateError(false);}} onBlur={completeDate}/>
+      <input id={formId+'date'} type="text" inputMode="numeric" autoComplete="off" maxLength={10} placeholder="DD/MM/AAAA" value={dateText} disabled={scopeLocked} aria-invalid={dateError} aria-describedby={formId+'datehint'} onChange={e=>{setDateText(formatEntryDateTyping(e.target.value));patch('date','');setDateError(false);}} onBlur={completeDate}/>
       <div className="meg-t10-expense-date-calendar" title="Selecionar data no calendário">
        <Icon name="calendar"/>
-       <input type="date" className="meg-t10-expense-date-picker" aria-label="Selecionar data no calendário" title="Selecionar data no calendário" value={draft.date} disabled={historicalRestricted} onChange={e=>{const value=e.target.value;patch('date',value);setDateText(dateBR(value)==='Não informada'?'':dateBR(value));setDateError(false);}}/>
+       <input type="date" className="meg-t10-expense-date-picker" aria-label="Selecionar data no calendário" title="Selecionar data no calendário" value={draft.date} disabled={scopeLocked} onChange={e=>{const value=e.target.value;patch('date',value);setDateText(dateBR(value)==='Não informada'?'':dateBR(value));setDateError(false);}}/>
       </div>
      </div>
      <small className="meg-t10-expense-date-hint" id={formId+'datehint'}>{dateError?'Data inválida. Confira dia, mês e ano.':'Digite dia/mês e pressione Tab para completar o ano.'}</small>
       </div>
      <div className="meg-t10-expense-dual">
       <div><label htmlFor={formId+'amount'}><Icon name="card"/> Valor (R$) *</label>
-       <div className="meg-t10-expense-money"><button type="button" aria-label="Alternar sinal para estorno" disabled={historicalRestricted} aria-pressed={money.negative} title="Estorno / valor negativo" onClick={()=>changeMoney(brlToggleSign(money))}>±</button>
+       <div className="meg-t10-expense-money"><button type="button" aria-label="Alternar sinal para estorno" disabled={scopeLocked} aria-pressed={money.negative} title="Estorno / valor negativo" onClick={()=>changeMoney(brlToggleSign(money))}>±</button>
         <input id={formId+'amount'} type="text" inputMode="numeric" autoComplete="off" aria-label="Valor *" disabled={historicalRestricted&&draft.requestedStatus!=="paid"} value={brlFormatted(money)} onKeyDown={moneyKeys} onPaste={moneyPaste} onChange={e=>changeMoney(brlFromPasted(e.target.value))}/></div>
       </div>
      </div>
      </div>
      <div className="meg-t10-expense-money-note" role="status">{isRefund?'ESTORNO / VALOR NEGATIVO': 'DIGITE OS CENTAVOS, SEM VÍRGULA'}</div>
      <fieldset className="meg-t10-expense-choice meg-t10-expense-status"><legend>Status solicitado *</legend>
-      <button type="button" aria-pressed={draft.requestedStatus==='paid'} disabled={isCredit||historicalRestricted} onClick={()=>chooseStatus('paid')}><Icon name="card"/> Paga</button>
-      <button type="button" aria-pressed={draft.requestedStatus==='planned'} disabled={isCredit||historicalRestricted} onClick={()=>chooseStatus('planned')}><Icon name="clock"/> Pendente</button>
+      <button type="button" aria-pressed={draft.requestedStatus==='paid'} disabled={isCredit||scopeLocked} onClick={()=>chooseStatus('paid')}><Icon name="card"/> Paga</button>
+      <button type="button" aria-pressed={draft.requestedStatus==='planned'} disabled={isCredit||scopeLocked} onClick={()=>chooseStatus('planned')}><Icon name="clock"/> Pendente</button>
      </fieldset>
      {isCredit&&<div className="meg-t10-expense-credit"><div className="meg-t10-expense-credit-title"><Icon name="card"/> Cartão de crédito</div>
       <div className="meg-t10-expense-credit-fields">
-       <div><label htmlFor={formId+'card'}>Cartão</label><select id={formId+'card'} value={draft.creditCardId} disabled={historicalRestricted} onChange={e=>patch('creditCardId',e.target.value)}><option value="">SELECIONE</option>{cards.map(c=><option key={c.id} value={c.id}>{c.name}{c.lastFour?' • '+c.lastFour:''}</option>)}</select></div>
-       <div><label htmlFor={formId+'installments'}>Número de parcelas</label><input id={formId+'installments'} type="number" min="1" step="1" value={draft.installmentsInput} disabled={historicalRestricted} onChange={e=>patch('installmentsInput',e.target.value)}/></div>
+       <div><label htmlFor={formId+'card'}>Cartão</label><select id={formId+'card'} value={draft.creditCardId} disabled={scopeLocked} onChange={e=>patch('creditCardId',e.target.value)}><option value="">SELECIONE</option>{cards.map(c=><option key={c.id} value={c.id}>{c.name}{c.lastFour?' • '+c.lastFour:''}</option>)}</select></div>
+       <div><label htmlFor={formId+'installments'}>Número de parcelas</label><input id={formId+'installments'} type="number" min="1" step="1" value={draft.installmentsInput} disabled={scopeLocked} onChange={e=>patch('installmentsInput',e.target.value)}/></div>
       </div>
       {selectedCard&&<div className="meg-t10-credit-preview" aria-label="Identificação do cartão selecionado" style={{'--meg-card-accent':selectedCard.color||'#14e5d4'} as CSSProperties}>
        <div className="meg-t10-credit-mini"><span className="meg-t10-credit-mini-brand">{selectedCard.issuer||selectedCard.name}</span><Icon name="card"/><strong>{selectedCard.brand||'CARTÃO DE CRÉDITO'}</strong><small>{selectedCard.lastFour?'•••• '+selectedCard.lastFour:'Final não informado'}</small></div>
