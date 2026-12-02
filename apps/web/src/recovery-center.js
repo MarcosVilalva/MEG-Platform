@@ -1,4 +1,6 @@
 import { appendRecoveryActivities } from './activity-log-core.js';
+import { restoreExplicitLegacyQa } from './stage10-legacy-restore-qa.js';
+import { readDurableOutboxStrict, protectDurableOutbox, deleteDurableOutboxIfOperationId } from './durable-outbox-store.js';
 import { buildSelectiveRecovery, inspectRecoveryState, isRecoveryFinancialState } from './recovery-center-core.js';
 
 const DB_NAME = 'meg-financas-recovery';
@@ -180,6 +182,56 @@ async function createSafetySnapshot() {
   return Boolean(await protection.snapshot('antes-de-recuperacao-seletiva'));
 }
 
+// Opt-in de desenvolvimento local. O backend mantém seu próprio gate PG17.
+function qaRestoreRequested() {
+  return import.meta.env?.VITE_STAGE10_LEGACY_RESTORE_QA === 'true';
+}
+
+async function restoreQaSelection(legacyId) {
+  if (!qaRestoreRequested() || !import.meta.env?.DEV
+      || !['localhost','127.0.0.1'].includes(window.location.hostname))
+    throw new Error('RESTORE_QA_LOCAL_ONLY');
+  const apiUrl = String(window.MEG_CLOUD?.apiUrl || '').replace(/\/$/, '');
+  const api = new URL(apiUrl);
+  if (api.protocol !== 'http:' || !['localhost','127.0.0.1'].includes(api.hostname)
+      || api.pathname !== '/' || api.search || api.hash || api.username || api.password)
+    throw new Error('RESTORE_QA_LOCAL_API_REQUIRED');
+  const actorId = window.MEG_CLOUD?.user?.id;
+  const token = sessionStorage.getItem(ACCESS_KEY);
+  if (!actorId || !token || !navigator.locks || !globalThis.crypto?.randomUUID)
+    throw new Error('RESTORE_QA_SESSION_OR_LOCK_UNAVAILABLE');
+  const assertSession = () => {
+    if (sessionStorage.getItem(ACCESS_KEY) !== token || window.MEG_CLOUD?.user?.id !== actorId
+        || String(window.MEG_CLOUD?.apiUrl || '').replace(/\/$/, '') !== apiUrl)
+      throw new Error('RESTORE_QA_SESSION_CHANGED');
+  };
+  const request = (path, options) => {
+    assertSession();
+    return cloudRequest(path, {...options, cache:'no-store'});
+  };
+  const result = await restoreExplicitLegacyQa({
+    legacyId, actorId, apiOrigin:api.origin, request,
+    readState:async () => {
+      const response=await request('/app-state',{method:'GET'});
+      if (!response.ok) throw new Error('RESTORE_QA_READ_FAILED_'+response.status);
+      return response.json();
+    },
+    confirm:message=>window.confirm(message),
+    safetySnapshot:createSafetySnapshot,
+    readJournal:readDurableOutboxStrict,
+    writeJournal:async(kind,intent)=>{
+      if (!(await protectDurableOutbox(kind,intent)).protected)
+        throw new Error('RESTORE_QA_JOURNAL_UNAVAILABLE');
+    },
+    clearJournal:deleteDurableOutboxIfOperationId,
+    withLock:(key,callback)=>navigator.locks.request(key,{mode:'exclusive'},callback),
+    newOperationId:()=>crypto.randomUUID(),
+    assertSession,
+  });
+  if (result.restoredCount) localStorage.setItem(REVISION_KEY,String(result.revision));
+  return result;
+}
+
 export async function restoreSelectedTransactions(snapshotId, selectedIds) {
   const snapshot = await readSnapshot(snapshotId);
   if (!snapshot || !isRecoveryFinancialState(snapshot.state)) {
@@ -188,6 +240,14 @@ export async function restoreSelectedTransactions(snapshotId, selectedIds) {
 
   const ids = [...new Set((selectedIds || []).map((id) => String(id || '').trim()).filter(Boolean))];
   if (!ids.length) return { restoredCount: 0, restored: [], skippedExisting: [], conflicts: [] };
+
+  if (qaRestoreRequested()) {
+    if (ids.length !== 1) throw new Error('Na QA, restaure um registro arquivado por vez.');
+    if (!snapshot.state.transactions.some(item=>String(item?.id)===ids[0]))
+      throw new Error('O registro não está na cópia selecionada.');
+    // Sem fallback para PATCH quando a rota explícita estiver indisponível.
+    return restoreQaSelection(ids[0]);
+  }
 
   await createSafetySnapshot();
   let latest = await readLatestCloudState();
@@ -442,7 +502,7 @@ async function runRestore() {
     return;
   }
   const total = valid.reduce((sum, item) => sum + Math.abs(transactionAmount(item)), 0);
-  const confirmed = window.confirm(`Restaurar ${valid.length} lançamento(s) selecionado(s), total de ${money.format(total)}?\n\nA base atual não será substituída. O MEG adicionará somente lançamentos que continuarem ausentes na nuvem.`);
+  const confirmed = qaRestoreRequested() || window.confirm(`Restaurar ${valid.length} lançamento(s) selecionado(s), total de ${money.format(total)}?\n\nA base atual não será substituída. O MEG adicionará somente lançamentos que continuarem ausentes na nuvem.`);
   if (!confirmed) return;
 
   restoreRunning = true;
@@ -450,6 +510,10 @@ async function runRestore() {
   setStatus('Criando proteção da base atual e confirmando a versão mais recente da nuvem...', 'loading');
   try {
     const result = await restoreSelectedTransactions(selectedSnapshotId, selected);
+    if (result.cancelled) {
+      setStatus('Restauração cancelada. Nenhuma nova solicitação foi enviada.', 'warning');
+      return;
+    }
     if (!result.restoredCount) {
       const protectedCount = result.conflicts?.length || 0;
       setStatus(protectedCount
@@ -469,6 +533,27 @@ async function runRestore() {
     setStatus(error instanceof Error ? error.message : 'Não foi possível concluir a recuperação. A base atual foi preservada.', 'error');
   } finally {
     restoreRunning = false;
+    renderSnapshotDetail();
+  }
+}
+
+async function resumePendingQaRestore() {
+  if (!qaRestoreRequested() || restoreRunning) return;
+  restoreRunning=true;
+  renderSnapshotDetail();
+  setStatus('Conferindo a identidade da restauração pendente...', 'loading');
+  try {
+    const result=await restoreQaSelection(null);
+    if (result.cancelled) setStatus('Restauração pendente preservada.', 'warning');
+    else if (result.noPending) setStatus('Nenhuma restauração QA pendente neste espaço.');
+    else if (result.restoredCount) {
+      setStatus('Restauração confirmada na base canônica. Atualizando a tela...', 'success');
+      window.setTimeout(()=>location.reload(),850);
+    }
+  } catch (error) {
+    setStatus(error instanceof Error ? error.message : 'Restauração ainda não confirmada.', 'error');
+  } finally {
+    restoreRunning=false;
     renderSnapshotDetail();
   }
 }
@@ -523,6 +608,15 @@ function ensureRecoveryCenter() {
     document.body.appendChild(dialog);
   }
 
+  if (qaRestoreRequested() && !document.querySelector('#megResumeQaRestoreBtn')) {
+    const button=document.createElement('button');
+    button.id='megResumeQaRestoreBtn';
+    button.type='button';
+    button.className='button ghost';
+    button.textContent='Retomar restauração pendente (QA)';
+    button.addEventListener('click',resumePendingQaRestore);
+    document.querySelector('#megRecoveryDialog .meg-recovery-toolbar')?.appendChild(button);
+  }
   document.querySelector('#megOpenRecoveryBtn')?.addEventListener('click', openDialog);
   document.querySelector('#megRecoveryCloseBtn')?.addEventListener('click', () => document.querySelector('#megRecoveryDialog')?.close());
   document.querySelector('#megRecoveryRefreshBtn')?.addEventListener('click', async () => {
