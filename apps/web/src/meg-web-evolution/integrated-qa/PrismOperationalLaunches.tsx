@@ -9,7 +9,8 @@ import {PrismLaunchChoice,PrismCloseGlyph} from './PrismLaunchChoice';
 import {suggestionsFromCanonicalHistory} from '../stage10/autocomplete-history';
 import {readAuthorizedHistory} from '../launches/authorized-history';
 import {financeClient} from '../../app/finance-client';
-import {authenticatedRequest} from '../../app/auth-client';
+import {authenticatedRequest,readSession} from '../../app/auth-client';
+import {pendingQaEditForUser,withQaDurableEdit} from './stage10-qa-durable-edit';
 import {stage10LocalQaWriteOptIn,approvedQaCatalogs,toQaMonetaryExpense} from './stage10-qa-monetary-create';
 import {createStage10QaExpenseWithDurableReadback,pendingQaCreateForUser,recoverStage10QaCreateWithoutPayload} from './stage10-qa-durable-create';
 import {brlFromCanonicalDecimal,brlSignedDecimal} from '../stage10/brl-money-mask';
@@ -202,24 +203,32 @@ export default function PrismOperationalLaunches({
    if(!lastEditRef.current||lastEditRef.current.fingerprint!==fingerprint){
      lastEditRef.current={fingerprint,operationId:globalThis.crypto.randomUUID()};
    }
+   const operationId=lastEditRef.current.operationId;
    qaSavingRef.current=true;setQaSaving(true);setNotice('');
    const gate=await authenticatedRequest<{
      protocol:string;allowed:boolean;editSupported:boolean;revision:number|null;
    }>('/app-state/stage10-qa-write-gate',{cache:'no-store'});
-   if(!gate.allowed||!gate.editSupported||gate.revision===null
+   if(!gate.allowed||!gate.editSupported||gate.revision===null||!Number.isSafeInteger(gate.revision)
      ||gate.protocol!=='meg-stage10-qa-transactional-mirror-v1')
      throw new Error('STAGE10_QA_GATE_NAO_AUTORIZADO');
-   requestIssued=true;
-   const saved=await financeClient.updateStage10QaMonetaryExpense(editId,{
+   const request={
      description:payload.description,date:payload.date,status:payload.status,
      amount:payload.amount,accountId:payload.accountId,
      categoryId:payload.categoryId,paymentMethodId:payload.paymentMethodId,
      notes:payload.notes??'',expectedUpdatedAt:current.updatedAt,
-     expectedRevision:gate.revision,operationId:lastEditRef.current.operationId,
-   });
-   if(!saved?.id||saved.id!==editId||saved.legacyTransactionId!==editId){
-     throw new Error('STAGE10_QA_EDICAO_SEM_CONFIRMACAO');
-   }
+     expectedRevision:gate.revision,operationId,
+   };
+   await withQaDurableEdit(userId,editId,operationId,request,
+    ()=>readSession()?.user?.id===userId,async()=>{
+     requestIssued=true;
+     const saved=await financeClient.updateStage10QaMonetaryExpense(editId,request);
+     if(!saved?.id||saved.id!==editId||saved.legacyTransactionId!==editId
+       ||saved.revision!==request.expectedRevision+1
+       ||typeof saved.updatedAt!=='string'||!Number.isFinite(Date.parse(saved.updatedAt))){
+       throw new Error('STAGE10_QA_EDICAO_SEM_CONFIRMACAO');
+     }
+     return saved;
+    },error=>stage10QaEditNeedsReadback(error,requestIssued));
    lastEditRef.current=null;
    setOverlay(null);setEditId(null);setWriteRefreshRevision(v=>v+1);
    setNotice('Alterações confirmadas na base QA e no espelho Android.');
@@ -227,11 +236,14 @@ export default function PrismOperationalLaunches({
    if(stage10QaEditNeedsReadback(error,requestIssued)){
     setQaEditBlocked(true);
     setNotice(STAGE10_QA_EDIT_READBACK_NOTICE);
+   }else if(pendingQaEditForUser(userId)){
+    setQaEditBlocked(true);
+    setNotice(STAGE10_QA_EDIT_READBACK_NOTICE);
    }else{
     setNotice(error instanceof Error?error.message:'Falha na edição QA. Nenhum dado foi confirmado.');
    }
   }finally{qaSavingRef.current=false;setQaSaving(false);}
- },[qaWriteReady,catalogs,editId,qaEditBlocked]);
+ },[qaWriteReady,catalogs,editId,qaEditBlocked,userId]);
 
  const saveHistoricalWorkbenchExpense=useCallback(async(next:HistoricalExpenseEditPayload)=>{
   if(!historicalWorkbenchReady||!editId||qaSavingRef.current||qaEditBlocked){
@@ -249,6 +261,7 @@ export default function PrismOperationalLaunches({
    if(!globalThis.crypto?.randomUUID)throw new Error('Identificador seguro indisponível.');
    lastEditRef.current={fingerprint,operationId:globalThis.crypto.randomUUID()};
   }
+  const operationId=lastEditRef.current.operationId;
   qaSavingRef.current=true;setQaSaving(true);
   let requestIssued=false;
   try{
@@ -257,18 +270,21 @@ export default function PrismOperationalLaunches({
    }>('/finance/stage10-historical-write-gate',{cache:'no-store'});
    if(!gate.allowed||gate.protocol!=='stage10-historical-monetary-edit-v1'||
     !Number.isSafeInteger(gate.revision))throw new Error('Gate financeiro não autorizado.');
-   requestIssued=true;
-   const saved=await authenticatedRequest<{
-    id:string;legacyTransactionId:string;revision:number;updatedAt:string;
-   }>('/finance/events/'+encodeURIComponent(editId)+'/stage10-historical-edit',{
-    method:'PATCH',
-    body:JSON.stringify({
-     ...next,operationId:lastEditRef.current!.operationId,
-     expectedUpdatedAt:current.updatedAt,expectedRevision:gate.revision,
-    }),
-   });
-   if(saved.id!==editId||saved.legacyTransactionId!==current.legacyTransactionId||
-    saved.revision!==gate.revision+1)throw new Error('A API não confirmou a edição.');
+   const request={...next,operationId,
+    expectedUpdatedAt:current.updatedAt,expectedRevision:gate.revision};
+   await withQaDurableEdit(userId,editId,operationId,request,
+    ()=>readSession()?.user?.id===userId,async()=>{
+     requestIssued=true;
+     const saved=await authenticatedRequest<{
+      id:string;legacyTransactionId:string;revision:number;updatedAt:string;
+     }>('/finance/events/'+encodeURIComponent(editId)+'/stage10-historical-edit',{
+      method:'PATCH',body:JSON.stringify(request),
+     });
+     if(saved?.id!==editId||saved.legacyTransactionId!==current.legacyTransactionId||
+      saved.revision!==gate.revision+1||typeof saved.updatedAt!=='string'||
+      !Number.isFinite(Date.parse(saved.updatedAt)))throw new Error('A API não confirmou a edição.');
+     return saved;
+    },error=>stage10QaEditNeedsReadback(error,requestIssued));
    lastEditRef.current=null;
    setOverlay(null);setEditId(null);setWriteRefreshRevision(v=>v+1);
    setNotice('Alteração financeira salva e confirmada no banco local de homologação.');
@@ -278,9 +294,14 @@ export default function PrismOperationalLaunches({
     setNotice(STAGE10_QA_EDIT_READBACK_NOTICE);
     return;
    }
+   if(pendingQaEditForUser(userId)){
+    setQaEditBlocked(true);
+    setNotice(STAGE10_QA_EDIT_READBACK_NOTICE);
+    return;
+   }
    throw error;
   }finally{qaSavingRef.current=false;setQaSaving(false);}
- },[historicalWorkbenchReady,editId,qaEditBlocked]);
+ },[historicalWorkbenchReady,editId,qaEditBlocked,userId]);
  const createQaExpense=useCallback(async(draft:ExpenseDraft)=>{
   if(!qaWriteReady||!catalogs||qaSavingRef.current)return;
   try {
@@ -352,7 +373,8 @@ export default function PrismOperationalLaunches({
  },[userId]);
  const startEdit=useCallback((row:QaLaunchTarget)=>{
   lastEditRef.current=null;
-  setQaEditBlocked(false);
+  const blocked=pendingQaEditForUser(userId);
+  setQaEditBlocked(blocked);
   const current=readDataRef.current;
   if(!current){setNotice('Histórico financeiro ainda não disponível.');return;}
   const event=current.events.find(item=>item.id===row.id);
@@ -364,8 +386,8 @@ export default function PrismOperationalLaunches({
    setNotice('O status original exige um editor canônico específico. Nenhuma alteração permitida.');
    return;
   }
-  setNotice('');setEditId(row.id);setOverlay('edit');
- },[]);
+  setNotice(blocked?STAGE10_QA_EDIT_READBACK_NOTICE:'');setEditId(row.id);setOverlay('edit');
+ },[userId]);
  const receive=useCallback((next:PrismReadData)=>{readDataRef.current=next;setReadData(next);},[]);
  const clear=useCallback(()=>{readDataRef.current=null;setReadData(null);setEditId(null);setOverlay(null);setQaEditBlocked(false);},[]);
  const callbacks=useMemo<PrismReadOnlyCallbacks>(()=>({

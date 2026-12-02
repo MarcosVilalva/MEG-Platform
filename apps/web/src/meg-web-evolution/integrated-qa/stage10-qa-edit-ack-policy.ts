@@ -16,6 +16,6 @@ export function stage10QaEditNeedsReadback(error: unknown, requestIssued: boolea
 }
 
 export const STAGE10_QA_EDIT_READBACK_NOTICE =
-  'A resposta da edição não foi confirmada. Novo salvamento bloqueado nesta janela. '
-  + 'Feche o editor, atualize o histórico e confira o lançamento pelo identificador '
-  + 'antes de qualquer nova tentativa. Não foi iniciado reenvio automático.';
+  'Novo salvamento bloqueado por uma confirmação pendente ou por falha na reserva local. '
+  + 'Fechar ou recarregar o editor não libera a identidade. Confira a operação pelo identificador '
+  + 'com a equipe responsável antes de nova tentativa. Não foi iniciado reenvio automático.';
