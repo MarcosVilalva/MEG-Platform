@@ -16,7 +16,7 @@ function fixture(){
     readState:async()=>clone(f.state),assertSession:()=>{},
     withLock:async(_key,fn)=>fn(),confirm:()=>!f.cancel,safetySnapshot:async()=>f.snapshot,
     readJournal:async()=>clone(f.journal),writeJournal:async(_kind,v)=>{f.journal=clone(v)},
-    clearJournal:async(_kind,id)=>{if(f.journal?.body.operationId!==id)return false;f.journal=null;return true},
+    clearJournal:async(_kind,id)=>{if(f.journal?.operationId!==id)return false;f.journal=null;return true},
     newOperationId:()=>{f.newIds++;return ID},
     request:async(path,opt)=>{
       assert.equal(path,'/app-state/legacy-restore/legacy-1');
@@ -24,6 +24,7 @@ function fixture(){
       assert.equal(opt.method,'POST');
       const body=JSON.parse(opt.body);
       assert.deepEqual(body,f.journal.body);
+      assert.equal(body.operationId,f.journal.operationId);
       f.posts.push(body);
       if(f.conflict)return {ok:false,status:409};
       if(f.state.revision===4){

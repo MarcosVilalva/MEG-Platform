@@ -22,7 +22,7 @@ function rows(state, legacyId) {
 function validIntent(value, scope) {
   const b = value?.body;
   return value?.protocol === PROTOCOL && same(value.scope, scope)
-    && present(value.legacyId) && uuid(b?.operationId) && present(b?.eventId)
+    && present(value.legacyId) && uuid(b?.operationId) && value.operationId === b.operationId && present(b?.eventId)
     && revision(b?.expectedRevision) && timestamp(b?.expectedArchivedAt)
     && timestamp(b?.expectedUpdatedAt) && b?.confirmation === CONFIRMATION
     && Object.keys(b).length === 6;
@@ -73,7 +73,7 @@ export async function restoreExplicitLegacyQa({
           || rows(fresh, legacyId).length) fail('RESTORE_QA_CONTEXT_CHANGED_BEFORE_RESERVATION');
       const operationId = newOperationId();
       if (!uuid(operationId)) fail('RESTORE_QA_SECURE_ID_REQUIRED');
-      intent = {protocol:PROTOCOL, scope, legacyId, body:{
+      intent = {protocol:PROTOCOL, scope, legacyId, operationId, body:{
         operationId, eventId:preview.eventId, expectedRevision:preview.expectedRevision,
         expectedArchivedAt:preview.expectedArchivedAt, expectedUpdatedAt:preview.expectedUpdatedAt,
         confirmation:CONFIRMATION,
