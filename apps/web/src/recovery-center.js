@@ -191,6 +191,8 @@ async function restoreQaSelection(legacyId) {
   if (!qaRestoreRequested() || !import.meta.env?.DEV
       || !['localhost','127.0.0.1'].includes(window.location.hostname))
     throw new Error('RESTORE_QA_LOCAL_ONLY');
+  if(await window.MEG_INSTANT_PERSISTENCE?.qaRecoveryReady?.()!==true)
+    throw new Error('RESTORE_QA_EXCLUSIVE_LEASE_REQUIRED');
   const apiUrl = String(window.MEG_CLOUD?.apiUrl || '').replace(/\/$/, '');
   const api = new URL(apiUrl);
   if (api.protocol !== 'http:' || !['localhost','127.0.0.1'].includes(api.hostname)
@@ -616,6 +618,27 @@ function ensureRecoveryCenter() {
     button.textContent='Retomar restauração pendente (QA)';
     button.addEventListener('click',resumePendingQaRestore);
     document.querySelector('#megRecoveryDialog .meg-recovery-toolbar')?.appendChild(button);
+    const resolveButton=document.createElement('button');
+    resolveButton.id='megResolveArchivedOutboxQaBtn';
+    resolveButton.type='button';
+    resolveButton.className='button ghost';
+    resolveButton.textContent='Resolver fila arquivada (QA)';
+    resolveButton.addEventListener('click',async()=>{
+      if(restoreRunning)return;
+      restoreRunning=true;resolveButton.disabled=true;
+      try{
+        const resolve=window.MEG_INSTANT_PERSISTENCE?.resolveArchivedQa;
+        if(typeof resolve!=='function')throw new Error('QA_RESOLUTION_WRITER_UNAVAILABLE');
+        const result=await resolve();
+        if(result.cancelled)setStatus('Fila original preservada.','warning');
+        else if(result.resolved){
+          setStatus('Fila retirada por equivalência. Histórico original arquivado neste aparelho.','success');
+          location.reload();
+        }
+      }catch(error){setStatus(error instanceof Error?error.message:'Fila preservada.','error');}
+      finally{restoreRunning=false;resolveButton.disabled=false;}
+    });
+    document.querySelector('#megRecoveryDialog .meg-recovery-toolbar')?.appendChild(resolveButton);
   }
   document.querySelector('#megOpenRecoveryBtn')?.addEventListener('click', openDialog);
   document.querySelector('#megRecoveryCloseBtn')?.addEventListener('click', () => document.querySelector('#megRecoveryDialog')?.close());

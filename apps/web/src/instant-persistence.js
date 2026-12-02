@@ -6,6 +6,7 @@ import {
   mergeTransactionOutbox,
   normalizeTransactionOutbox,
   verifyMutationConfirmation,
+  samePersistedValue,
   verifyTransactionOperations,
 } from './cloud-write-ahead-core.js';
 import {
@@ -27,9 +28,13 @@ import {
   protectDurableOutbox,
   readDurableOutbox,
   readDurableOutboxStrict,
+  qaTransactionResolutionKey,
+  archiveQaResolvedTransactionOutbox,
 } from './durable-outbox-store.js';
 import { decideLegacyOutboxRejection } from './cloud-outbox-conflict-policy.js';
 import './activity-history.js';
+import {stage10QaLegacyResolutionRequested,stage10QaLegacyResolutionEnabled,
+  planArchivedOutboxResolution,resolutionConfirmationText} from './stage10-legacy-outbox-resolution-qa.js';
 
 const STATE_KEY = 'meg-financas-state-v4-paid-fixes';
 const REVISION_KEY = 'meg-cloud-revision-v1';
@@ -59,6 +64,50 @@ let durableWriteBarrier = Promise.resolve();
 let durableWriteFailure = null;
 let unpersistedOutboxConflict = null;
 let unpersistedStateOutboxConflict = null;
+const qaRecoveryRequested=stage10QaLegacyResolutionRequested();
+let qaLeaseActive=!qaRecoveryRequested;
+let qaResolutionRunning=false;
+let qaResolutionRestartRequired=false;
+// Recovery-only QA: only one participating tab may access the legacy writers.
+// No lease => no local financial mutation or network replay.
+const qaLeaseReady=qaRecoveryRequested?new Promise(resolve=>{
+  if(!stage10QaLegacyResolutionEnabled()||!globalThis.navigator?.locks){resolve(false);return;}
+  navigator.locks.request('meg-stage10-legacy-recovery-exclusive-v1',{mode:'exclusive',ifAvailable:true},lock=>{
+    if(!lock){resolve(false);return;}
+    qaLeaseActive=true;resolve(true);
+    return new Promise(()=>{}); // released when this disposable page closes
+  }).catch(()=>resolve(false));
+}):Promise.resolve(true);
+
+function qaFinancialWriteAllowed(){
+  return !qaRecoveryRequested||(qaLeaseActive&&!qaResolutionRunning&&!qaResolutionRestartRequired);
+}
+
+async function recoverQaResolvedMirror(){
+  const rawPending=localStorage.getItem(OUTBOX_KEY);
+  const rawMarker=localStorage.getItem(OUTBOX_CONFLICT_KEY);
+  const pending=parseJson(rawPending), marker=parseJson(rawMarker);
+  const operationId=pending?.operationId||marker?.operationId;
+  if(!operationId)return false;
+  const archived=await readDurableOutboxStrict(qaTransactionResolutionKey(operationId));
+  if(!archived)return false;
+  if(archived.protocol!=='meg-qa-legacy-outbox-resolution-v1'||archived.userConfirmed!==true
+    ||archived.kind!=='explicit-equivalence-not-original-receipt'||archived.operationId!==operationId
+    ||(rawPending!==null&&!samePersistedValue(pending,archived.pending))
+    ||(rawMarker!==null&&!samePersistedValue(marker,archived.marker))
+    ||await readDurableOutboxStrict('transactions')!==null
+    ||await readDurableOutboxStrict(OUTBOX_CONFLICT_KIND)!==null
+    ||localStorage.getItem(OUTBOX_KEY)!==rawPending
+    ||localStorage.getItem(OUTBOX_CONFLICT_KEY)!==rawMarker)
+    throw new Error('QA_RESOLUTION_MIRROR_DIVERGED');
+  // Exclusive participating-tab lease + exact mirrors. A crash between
+  // removals is recovered from the durable archive, never from a new PATCH.
+  localStorage.removeItem(OUTBOX_KEY);
+  localStorage.removeItem(OUTBOX_CONFLICT_KEY);
+  unpersistedOutboxConflict=null;
+  return true;
+}
+
 
 function isFinancialState(value) {
   return Boolean(value && typeof value === 'object' && Array.isArray(value.transactions));
@@ -163,7 +212,7 @@ function readOutbox() {
   const value = parseJson(globalThis.localStorage?.getItem?.(OUTBOX_KEY));
   if (!value || typeof value !== 'object') return emptyTransactionOutbox();
   const normalized = normalizeTransactionOutbox(value);
-  if (!sameValue(value, normalized)) {
+  if (!sameValue(value, normalized) && !qaRecoveryRequested) {
     try {
       localStorage.setItem(OUTBOX_RECOVERY_KEY, JSON.stringify({ savedAt: new Date().toISOString(), original: value }));
       localStorage.setItem(OUTBOX_KEY, JSON.stringify(normalized));
@@ -245,6 +294,34 @@ async function protectOutbox(kind, value) {
 
 async function initializeDurableOutboxes() {
   try {
+    if(qaRecoveryRequested){
+      if(!await qaLeaseReady){
+        unpersistedOutboxConflict={code:'TRANSACTION_CONFLICT_QA_LEASE_UNAVAILABLE'};
+        return;
+      }
+      try{
+        await recoverQaResolvedMirror();
+        // Compare raw copies BEFORE the old merge/normalization routine.
+        // In recovery QA a divergent pair is evidence, never a new operation.
+        const raw=localStorage.getItem(OUTBOX_KEY),local=parseJson(raw);
+        const rawMarker=localStorage.getItem(OUTBOX_CONFLICT_KEY),marker=parseJson(rawMarker);
+        const [durable,conflict]=await Promise.all([
+          readDurableOutboxStrict('transactions'),readDurableOutboxStrict(OUTBOX_CONFLICT_KIND)]);
+        if((raw!==null&&(!local||!samePersistedValue(local,normalizeTransactionOutbox(local))))
+          ||(durable!==null&&!samePersistedValue(durable,normalizeTransactionOutbox(durable)))
+          ||(local&&durable&&!samePersistedValue(local,durable))
+          ||(rawMarker!==null&&!marker)||(marker&&conflict&&!samePersistedValue(marker,conflict)))
+          throw new Error('QA_RESOLUTION_ORIGINAL_STORES_DIVERGED');
+        const effective=local||durable, effectiveMarker=marker||conflict;
+        if(effectiveMarker&&(!effective||effectiveMarker.operationId!==effective.operationId
+          ||effectiveMarker.generation!==effective.generation))
+          throw new Error('QA_RESOLUTION_ORIGINAL_IDENTITY_DIVERGED');
+      }
+      catch(error){
+        unpersistedOutboxConflict={code:'TRANSACTION_CONFLICT_QA_RESOLUTION_MIRROR'};
+        return;
+      }
+    }
     const [durableTransactions, durableState, durableStateConflict, durableConflictInspection] = await Promise.all([
       readDurableOutbox('transactions'),
       readDurableOutbox('state-properties'),
@@ -324,6 +401,7 @@ const durableReadyPromise = initializeDurableOutboxes();
 
 async function awaitDurableProtection() {
   await durableReadyPromise;
+  if(!qaFinancialWriteAllowed())throw new Error('QA_RECOVERY_WRITE_BLOCKED');
   await durableWriteBarrier.catch(() => undefined);
   if (durableWriteFailure && !durableStorageUnavailable) throw durableWriteFailure;
 }
@@ -333,6 +411,7 @@ function hasStateOutbox(value = readStateOutbox()) {
 }
 
 function persistStateOutbox(properties) {
+  if(qaRecoveryRequested)throw new Error('QA_RECOVERY_OUTBOX_BLOCKED');
   const current = readStateOutbox();
   if (readStateOutboxConflict(current)) {
     throw new Error('STATE_OUTBOX_REQUIRES_MANUAL_RESOLUTION');
@@ -365,6 +444,7 @@ function clearStateOutboxIfGeneration(generation) {
 }
 
 function persistOutbox(operations) {
+  if(qaRecoveryRequested)throw new Error('QA_RECOVERY_OUTBOX_BLOCKED');
   if (!hasTransactionOperations(operations) || !globalThis.localStorage?.setItem) return readOutbox();
   const current = readOutbox();
   const merged = mergeTransactionOutbox(current, operations);
@@ -576,6 +656,7 @@ function publishStatePropertiesConfirmation(remote) {
 }
 
 async function ensureOutboxConfirmed() {
+  if(qaRecoveryRequested)return false;
   await awaitDurableProtection();
   if (outboxReplayRunning) return false;
   const initial = readOutbox();
@@ -657,6 +738,7 @@ async function ensureOutboxConfirmed() {
 }
 
 async function ensureStateOutboxConfirmed() {
+  if(qaRecoveryRequested)return false;
   await awaitDurableProtection();
   const initial = readStateOutbox();
   const blocked = readStateOutboxConflict(initial);
@@ -715,6 +797,7 @@ async function ensureStateOutboxConfirmed() {
 }
 
 function scheduleOutboxRetry(delay = OUTBOX_RETRY_MS) {
+  if(qaRecoveryRequested)return;
   if (readOutboxConflict() || readStateOutboxConflict() || outboxRetryTimer
     || (!hasTransactionOperations(readOutbox()) && !hasStateOutbox())) return;
   outboxRetryTimer = globalThis.setTimeout?.(() => {
@@ -736,6 +819,7 @@ function scheduleOutboxRetry(delay = OUTBOX_RETRY_MS) {
 
 async function flushImmediateSave() {
   await durableReadyPromise;
+  if(qaRecoveryRequested||!qaFinancialWriteAllowed())return;
   const blocked = readOutboxConflict() || readStateOutboxConflict();
   if (blocked) {
     setSyncStatus('Sincronizacao bloqueada por conflito financeiro.');
@@ -800,6 +884,63 @@ function scheduleImmediateSave(state, operations, propertyChanges = {}) {
   });
 }
 
+// Explicit local resolution of an archived-event conflict. No writer call.
+async function resolveArchivedQaOutbox(){
+  if(!qaRecoveryRequested||!stage10QaLegacyResolutionEnabled())throw new Error('QA_RESOLUTION_LOCAL_ONLY');
+  await awaitDurableProtection();
+  if(qaResolutionRunning||qaResolutionRestartRequired)throw new Error('QA_RESOLUTION_ALREADY_RUNNING');
+  qaResolutionRunning=true;
+  let archived=false;
+  try{
+    const token=sessionStorage.getItem(ACCESS_KEY),actorId=window.MEG_CLOUD?.user?.id;
+    const apiUrl=String(window.MEG_CLOUD?.apiUrl||'').replace(/\/$/,'');
+    const api=new URL(apiUrl);
+    if(api.protocol!=='http:'||!['localhost','127.0.0.1'].includes(api.hostname)
+      ||api.pathname!=='/'||api.username||api.password||api.search||api.hash)
+      throw new Error('QA_RESOLUTION_LOOPBACK_API_REQUIRED');
+    function assertIdle(){
+      if(!token||!actorId||sessionStorage.getItem(ACCESS_KEY)!==token
+        ||window.MEG_CLOUD?.user?.id!==actorId
+        ||String(window.MEG_CLOUD?.apiUrl||'').replace(/\/$/,'')!==apiUrl
+        ||!qaLeaseActive||pendingImmediateState||outboxReplayRunning||immediateSaveRunning
+        ||hasStateOutbox()||readStateOutboxConflict()
+        ||window.MEG_CLOUD?.qaLegacyWriterIdle?.()!==true)
+        throw new Error('QA_RESOLUTION_SESSION_OR_OTHER_WRITER_BUSY');
+    }
+    async function plan(){
+      assertIdle();
+      const pending=parseJson(localStorage.getItem(OUTBOX_KEY));
+      const marker=parseJson(localStorage.getItem(OUTBOX_CONFLICT_KEY));
+      if(!samePersistedValue(readOutboxConflict(pending),marker))
+        throw new Error('QA_RESOLUTION_CONFLICT_DIVERGED');
+      const [durablePending,durableMarker,response]=await Promise.all([
+        readDurableOutboxStrict('transactions'),readDurableOutboxStrict(OUTBOX_CONFLICT_KIND),
+        cloudRequest('/app-state',{method:'GET'})]);
+      if(!response.ok)throw new Error('QA_RESOLUTION_CANONICAL_READ_FAILED');
+      const remote=await response.json();
+      assertIdle();
+      return planArchivedOutboxResolution({pending,marker,durablePending,durableMarker,remote,actorId,apiOrigin:api.origin});
+    }
+    const before=await plan();
+    if(!window.confirm(resolutionConfirmationText(before)))return {cancelled:true};
+    const after=await plan();
+    if(!samePersistedValue(before,after))throw new Error('QA_RESOLUTION_CHANGED_AFTER_CONFIRMATION');
+    assertIdle();
+    if(!samePersistedValue(parseJson(localStorage.getItem(OUTBOX_KEY)),after.pending)
+      ||!samePersistedValue(parseJson(localStorage.getItem(OUTBOX_CONFLICT_KEY)),after.marker))
+      throw new Error('QA_RESOLUTION_LOCAL_MIRROR_CHANGED');
+    const record={...after,userConfirmed:true,resolvedAt:new Date().toISOString()};
+    if(!await archiveQaResolvedTransactionOutbox(record))throw new Error('QA_RESOLUTION_DURABLE_COMPARE_FAILED');
+    archived=true;qaResolutionRestartRequired=true;
+    await recoverQaResolvedMirror();
+    setSyncStatus('Fila arquivada por equivalência confirmada. Reinicie a página.');
+    return {resolved:true,operationId:after.operationId,revision:after.canonicalRevision};
+  }catch(error){
+    if(archived)qaResolutionRestartRequired=true;
+    throw error;
+  }finally{qaResolutionRunning=false;}
+}
+
 function installStorageBridge() {
   if (typeof window === 'undefined' || typeof Storage === 'undefined') return;
   if (window.__MEG_INSTANT_PERSISTENCE_INSTALLED__) return;
@@ -827,6 +968,8 @@ function installStorageBridge() {
         && !sameValue(financialPayload(previousState), financialPayload(incomingState));
 
       if (changedLocally) {
+        if(qaRecoveryRequested)
+          throw new Error('QA_RECOVERY_LOCAL_WRITE_BLOCKED');
         const nextState = appendTransactionActivities(
           previousState,
           incomingState,
@@ -853,7 +996,7 @@ function installStorageBridge() {
 
   // Na primeira abertura desta versão, preserve qualquer histórico que ainda
   // exista no WebView antes que uma leitura da nuvem possa substituir o cache.
-  seedCachedActivitiesOnce();
+  if(!qaRecoveryRequested)seedCachedActivitiesOnce();
 
   window.addEventListener('online', () => {
     if (pendingImmediateState || hasTransactionOperations(readOutbox()) || hasStateOutbox()) {
@@ -875,7 +1018,7 @@ function installStorageBridge() {
     }
   });
   window.addEventListener('pagehide', () => {
-    if (pendingImmediateState) window.MEG_CLOUD?.saveState?.(pendingImmediateState);
+    if (pendingImmediateState&&!qaRecoveryRequested) window.MEG_CLOUD?.saveState?.(pendingImmediateState);
   });
   window.addEventListener('meg:cloud-action-started', () => {
     showPersistenceBlocker('Ação enviada. Aguardando a confirmação da nuvem...');
@@ -889,19 +1032,29 @@ function installStorageBridge() {
   });
 
   window.MEG_INSTANT_PERSISTENCE = {
-    pending: () => Boolean(durableHydrationRunning || pendingImmediateState || immediateSaveRunning || hasTransactionOperations(readOutbox()) || hasStateOutbox() || outboxReplayRunning),
+    pending: () => Boolean(qaRecoveryRequested || !qaFinancialWriteAllowed() || durableHydrationRunning || pendingImmediateState || immediateSaveRunning || hasTransactionOperations(readOutbox()) || hasStateOutbox() || outboxReplayRunning),
     outbox: () => safeClone(readOutbox()),
     conflict: () => safeClone(readOutboxConflict()),
     async retryBlocked() {
+      if(qaRecoveryRequested)throw new Error('QA_RECOVERY_USE_EXPLICIT_RESOLUTION');
       if (!readOutboxConflict()) return false;
       await clearOutboxConflict(readOutbox());
       await flushImmediateSave();
       return !hasTransactionOperations(readOutbox()) && !hasStateOutbox();
     },
+    resolveArchivedQa:resolveArchivedQaOutbox,
+    async qaRecoveryReady(){
+      await awaitDurableProtection();
+      if(!qaRecoveryRequested||!qaFinancialWriteAllowed()
+        ||unpersistedOutboxConflict?.code?.startsWith('TRANSACTION_CONFLICT_QA_'))
+        throw new Error('QA_RECOVERY_WRITE_BLOCKED');
+      return true;
+    },
     stateOutbox: () => safeClone(readStateOutbox()),
     hasProtectedState: () => hasStateOutbox(),
     durableStorage: () => durableStorageUnavailable ? 'local-fallback' : 'indexeddb',
     async flush() {
+      if(qaRecoveryRequested)throw new Error('QA_RECOVERY_USE_EXPLICIT_RESOLUTION');
       const blocked = readOutboxConflict();
       if (blocked) throw new Error(parkedOutboxMessage(blocked.code));
       const deadline = Date.now() + 120_000;

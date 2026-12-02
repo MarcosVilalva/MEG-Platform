@@ -6,6 +6,8 @@ import {
 } from './native-biometric-login.js';
 import { createStateSyncBaseline, createTransactionPatch } from './legacy-state-patch.js';
 import { Capacitor } from '@capacitor/core';
+import {stage10QaLegacyResolutionRequested} from './stage10-legacy-outbox-resolution-qa.js';
+const qaRecoveryOnly=stage10QaLegacyResolutionRequested();
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3333';
 const APP_ENV = 'production';
@@ -545,6 +547,9 @@ async function loadCloudState() {
 }
 
 async function saveNow(state, { force = false, retryConflict = true } = {}) {
+  // This dedicated recovery QA mode must not use the second legacy writer:
+  // it has no durable operationId and would retry a permanent 409.
+  if(qaRecoveryOnly)throw new Error('QA_RECOVERY_DIRECT_LEGACY_WRITER_DISABLED');
   // Não espere uma leitura remota em andamento. Esperar aqui fazia uma
   // alteração recente competir com um snapshot antigo e, no Android, podia
   // reaparecer a versão anterior ao voltar para o aplicativo.
@@ -624,6 +629,10 @@ function acceptConfirmedState(payload) {
 }
 
 async function flushQueuedSave({ immediate = false, throwOnError = false } = {}) {
+  if(qaRecoveryOnly){
+    if(queuedState&&throwOnError)throw new Error('QA_RECOVERY_DIRECT_LEGACY_WRITER_DISABLED');
+    return;
+  }
   if (saveInFlight) {
     saveTimer = window.setTimeout(flushQueuedSave, 50);
     return;
@@ -661,6 +670,14 @@ async function flushQueuedSave({ immediate = false, throwOnError = false } = {})
 }
 
 function queueSave(state) {
+  if(qaRecoveryOnly){
+    // Do not discard an unsent snapshot or create a timer.
+    if(!queuedState)queuedState=structuredClone(state);
+    pendingSave=true;
+    const status=document.querySelector('#cloudSyncStatus');
+    if(status)status.textContent='QA de recuperação: gravação legada direta bloqueada.';
+    throw new Error('QA_RECOVERY_DIRECT_LEGACY_WRITER_DISABLED');
+  }
   const status = document.querySelector('#cloudSyncStatus');
   if (status) status.textContent = 'Sincronizando...';
   queuedState = state;
@@ -829,6 +846,7 @@ export async function bootstrapCloud({ biometricCredentials = null, keepLoading 
     saveState: queueSave,
     saveNow,
     acceptConfirmedState,
+    qaLegacyWriterIdle:()=>qaRecoveryOnly&&!queuedState&&!saveInFlight&&!pendingSave&&!saveTimer,
     flush: flushQueuedSave,
     async normalizationPreview() {
       const response = await api('/app-state/normalization-preview');

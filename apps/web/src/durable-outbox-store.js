@@ -1,3 +1,5 @@
+import { samePersistedValue } from './cloud-write-ahead-core.js';
+
 const DB_NAME = 'meg-financas-durable-sync';
 const DB_VERSION = 1;
 const STORE_NAME = 'pending-outboxes';
@@ -36,7 +38,16 @@ export async function protectDurableOutbox(kind, payload) {
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, 'readwrite');
     const store = transaction.objectStore(STORE_NAME);
-    store.put({ kind, payload });
+    // Resolved identities are retained in an immutable local audit archive.
+    // A late callback must not recreate the retired queue or conflict marker.
+    if (['transactions','transactions-conflict'].includes(kind) && payload?.operationId) {
+      const check=store.get(qaTransactionResolutionKey(payload.operationId));
+      check.onsuccess=()=>{
+        if (check.result) { transaction.abort(); return; }
+        store.put({kind,payload});
+      };
+      check.onerror=()=>transaction.abort();
+    } else store.put({ kind, payload });
     transaction.oncomplete = () => {
       database.close();
       resolve({ protected: true, unavailable: false });
@@ -139,5 +150,45 @@ export async function deleteDurableOutboxIfOperationId(kind, operationId) {
     transaction.oncomplete = () => { database.close(); resolve(removed); };
     transaction.onerror = () => { database.close(); reject(transaction.error || new Error('DURABLE_OUTBOX_DELETE_FAILED')); };
     transaction.onabort = () => { database.close(); reject(transaction.error || new Error('DURABLE_OUTBOX_DELETE_ABORTED')); };
+  });
+}
+
+
+export function qaTransactionResolutionKey(operationId) {
+  if (typeof operationId !== 'string' || !operationId) throw new Error('QA_RESOLUTION_ID_REQUIRED');
+  return 'qa-transaction-resolution:'+operationId;
+}
+
+// One IndexedDB transaction: preserve the complete old queue + marker,
+// then remove the active durable pair. No deletion if either changed.
+export async function archiveQaResolvedTransactionOutbox(plan) {
+  if (plan?.protocol!=='meg-qa-legacy-outbox-resolution-v1'
+      ||plan?.kind!=='explicit-equivalence-not-original-receipt'
+      ||plan.userConfirmed!==true||plan.operationId!==plan.pending?.operationId
+      ||plan.operationId!==plan.marker?.operationId||plan.generation!==plan.pending?.generation
+      ||plan.generation!==plan.marker?.generation) throw new Error('QA_RESOLUTION_PLAN_INVALID');
+  const database=await openDatabase();
+  if(!database)throw new Error('QA_RESOLUTION_DURABLE_UNAVAILABLE');
+  return new Promise((resolve,reject)=>{
+    const transaction=database.transaction(STORE_NAME,'readwrite');
+    const store=transaction.objectStore(STORE_NAME);
+    const key=qaTransactionResolutionKey(plan.operationId);
+    const requests=[store.get('transactions'),store.get('transactions-conflict'),store.get(key)];
+    let archived=false,completed=0;
+    const checked=()=>{
+      completed++;
+      if(completed!==3)return;
+      if(requests[2].result
+        ||!samePersistedValue(requests[0].result?.payload,plan.pending)
+        ||!samePersistedValue(requests[1].result?.payload,plan.marker))return;
+      store.add({kind:key,payload:plan});
+      store.delete('transactions');
+      store.delete('transactions-conflict');
+      archived=true;
+    };
+    for(const req of requests){req.onsuccess=checked;req.onerror=()=>transaction.abort();}
+    transaction.oncomplete=()=>{database.close();resolve(archived);};
+    transaction.onabort=()=>{database.close();reject(transaction.error||new Error('QA_RESOLUTION_ARCHIVE_ABORTED'));};
+    transaction.onerror=()=>{};
   });
 }
