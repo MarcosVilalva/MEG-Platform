@@ -1,0 +1,89 @@
+name: MEG Stage10 G699 legacy recovery runtime HTTP JWT PG17 QA
+on:
+  push:
+    branches: [stage10/p0-restore-security-local-20261201]
+    paths:
+      - '.github/workflows/meg-stage10-issue699-legacy-recovery-runtime-pg17-qa.yml'
+      - 'apps/api/g699-restore-recovery-ui.http.pg17.qa.ts'
+      - 'apps/web/src/stage10-legacy-restore-qa.js'
+      - 'apps/web/src/stage10-legacy-outbox-resolution-qa.js'
+      - 'apps/web/src/instant-persistence.js'
+      - 'apps/web/src/startup-data-protection.js'
+      - 'apps/web/src/recovery-center.js'
+      - 'package-lock.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  restore-runtime-disposable:
+    if: github.ref == 'refs/heads/stage10/p0-restore-security-local-20261201'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: meg_stage10_ci
+          POSTGRES_PASSWORD: meg_stage10_disposable_only
+          POSTGRES_DB: meg_stage10_sandbox
+        ports:
+          - 55522:5432
+        options: >-
+          --health-cmd "pg_isready -U meg_stage10_ci -d meg_stage10_sandbox"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      NODE_ENV: test
+      MEG_STAGE10_ISOLATED_PG: '1'
+      MEG_STAGE10_QA_LOCAL_ONLY: '1'
+      MEG_STAGE10_WEB_WRITE_QA: '0'
+      G699_RESTORE_RUNTIME_QA_ONLY: '1'
+      MEG_STAGE10_LEGACY_RESTORE_QA: '1'
+      VITE_STAGE10_LEGACY_RESTORE_QA: 'true'
+      VITE_API_URL: 'http://127.0.0.1:55523'
+      VITE_VALIDATION_MODE: 'false'
+      VITE_PUBLIC_BASE_PATH: '/'
+      DATABASE_URL: postgresql://meg_stage10_ci:meg_stage10_disposable_only@127.0.0.1:55522/meg_stage10_sandbox?schema=public
+      JWT_SECRET: g699-identity-v1-qa-jwt-secret-isolated-2026
+      MEG_OPERATION_ID_HMAC_KEY: synthetic-G699-only-separate-hmac-key-not-for-production-2026
+      ADMIN_EMAIL: identity-qa@example.invalid
+      HOST: '127.0.0.1'
+      PORT: '55523'
+      CORS_ORIGINS: 'https://localhost,http://127.0.0.1:55524'
+      PGPASSWORD: meg_stage10_disposable_only
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Refuse non-disposable target before dependency installation
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'MarcosVilalva/MEG-Platform'
+          test "$GITHUB_REF" = 'refs/heads/stage10/p0-restore-security-local-20261201'
+          test "$GITHUB_ACTIONS" = 'true'
+          test "$MEG_STAGE10_ISOLATED_PG" = '1'
+          test "$G699_RESTORE_RUNTIME_QA_ONLY" = '1'
+          node --input-type=module -e 'import assert from "node:assert/strict";const u=new URL(process.env.DATABASE_URL);assert.equal(u.protocol,"postgresql:");assert.equal(u.hostname,"127.0.0.1");assert.equal(u.port,"55522");assert.equal(u.pathname,"/meg_stage10_sandbox");assert.equal(u.username,"meg_stage10_ci");assert.equal(process.env.NODE_ENV,"test");'
+          echo 'G699_RESTORE_DISPOSABLE_TARGET=PASS'
+      - name: Install locked dependencies and audit
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/npm-security-audit.mjs --audit-level=high
+      - name: Create schema only in disposable service
+        run: |
+          npm run db:generate
+          npm run db:push
+          npm --workspace apps/api run build
+      - name: Install dedicated Chromium dependency without modifying locks
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.65.1
+          npx playwright install --with-deps chromium
+      - name: Actual legacy bootstrap, restore, lost ACK, retry and equivalent outbox retirement
+        run: node --import tsx apps/api/g699-restore-recovery-ui.http.pg17.qa.ts
