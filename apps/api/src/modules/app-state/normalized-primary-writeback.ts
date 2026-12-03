@@ -51,7 +51,7 @@ function legacyStatus(status: string, type: string) {
 
 export function mirrorFinancialEventToLegacyTransaction(
   event: NormalizedLegacyMirrorEvent,
-  options: { syncClassification?: boolean } = {},
+  options: { syncClassification?: boolean; preserveRestorePlannedStatus?: boolean } = {},
 ): JsonRecord {
   const payload = { ...record(event.sourcePayload) };
   if (!event.legacyTransactionId) return payload;
@@ -64,7 +64,13 @@ export function mirrorFinancialEventToLegacyTransaction(
   payload.date = isoDay(event.date);
   payload.description = event.description;
   payload.type = event.type === 'income' ? 'income' : 'expense';
-  payload.status = status.status;
+  // A restauração explícita não deve reescrever a representação histórica
+  // de um lançamento planejado que já corresponde ao status canônico.
+  // Os demais writers mantêm o contrato legado existente; qualquer alteração
+  // financeira real continua prevalecendo sobre o conteúdo histórico.
+  const preservePlanned = options.preserveRestorePlannedStatus === true
+    && event.status === 'planned' && payload.status === 'planned';
+  if (!preservePlanned) payload.status = status.status;
   if (Object.prototype.hasOwnProperty.call(payload, 'situation')) payload.situation = status.situation;
 
   if (event.type === 'income') {
@@ -109,7 +115,7 @@ export async function writeBackNormalizedEventsToAppState(
   workspaceId: string,
   events: NormalizedLegacyMirrorEvent[],
   removedLegacyIds: string[] = [],
-  options: { syncClassification?: boolean } = {},
+  options: { syncClassification?: boolean; preserveRestorePlannedStatus?: boolean } = {},
 ) {
   const current = await tx.appState.findUnique({
     where: { workspaceId },

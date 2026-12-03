@@ -83,6 +83,16 @@ assert.equal(
   'Reconciliação de startup não pode divergir ao espelhar estorno de despesa.',
 );
 
+// Explicit restore: preserve the historical spelling only for the same
+// canonical planned status. Never preserve a stale status after settlement.
+const historicalPlanned = { ...original, status: 'planned' };
+const plannedEvent = { ...legacyTransactionToFinancialEvent(historicalPlanned, context)!, id: 'event-planned', paymentMethod: { name: 'BOLETO' } };
+assert.deepEqual(mirrorFinancialEventToLegacyTransaction(plannedEvent, { preserveRestorePlannedStatus: true }), historicalPlanned);
+assert.equal(mirrorFinancialEventToLegacyTransaction(plannedEvent).status, 'pending');
+assert.equal(mirrorFinancialEventToLegacyTransaction({ ...plannedEvent, status: 'paid' }, { preserveRestorePlannedStatus: true }).status, 'paid');
+assert.equal(mirrorFinancialEventToLegacyTransaction({ ...plannedEvent, status: 'archived' }, { preserveRestorePlannedStatus: true }).status, 'archived');
+const inconsistent = { ...plannedEvent, sourcePayload: { ...historicalPlanned, situation: 'PAGO' } };
+assert.equal(mirrorFinancialEventToLegacyTransaction(inconsistent, { preserveRestorePlannedStatus: true }).situation, 'PENDENTE');
 const source = readFileSync(new URL('./normalized-primary-writeback.ts', import.meta.url), 'utf8');
 assert.match(source, /tx\.\$executeRaw/,
   'Atualização de sourcePayload em lote deve evitar um UPDATE por compromisso.');

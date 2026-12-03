@@ -235,7 +235,7 @@ export async function restoreLegacyFinancialEventQa(actorId: string, input: Expl
         where: { id: event.id },
         include: { account: true, category: true, paymentMethod: true, ledgerEntries: true },
       });
-      const mirror = await writeBackNormalizedEventsToAppState(tx, context.workspaceId, [restored]);
+      const mirror = await writeBackNormalizedEventsToAppState(tx, context.workspaceId, [restored], [], { preserveRestorePlannedStatus: true });
       if (!mirror.active || !mirror.changed) throw new LegacyRestoreError('RESTORE_MIRROR_NOT_CONFIRMED');
 
       await recordFinancialAudit(tx, {

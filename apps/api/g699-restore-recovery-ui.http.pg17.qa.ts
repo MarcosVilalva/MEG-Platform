@@ -206,7 +206,10 @@ try{
  const canonicalAfter=(await read()).state.transactions.find((x:any)=>x.id===legacyId);
  // Do not weaken the equivalence test if real canonical projection differs.
  const {samePersistedValue}=await import('../web/src/cloud-write-ahead-core.js');
- assert.equal(samePersistedValue(canonicalAfter,canonical),true,'RESTORE_REAL_CANONICAL_ROW_DIFFERS');
+ const differingFields=[...new Set([...Object.keys(canonical),...Object.keys(canonicalAfter||{})])].filter(k=>!samePersistedValue(canonicalAfter?.[k],canonical[k]));
+ assert.equal(samePersistedValue(canonicalAfter,canonical),true,'RESTORE_REAL_CANONICAL_ROW_DIFFERS fields='+JSON.stringify(differingFields));
+ assert.deepEqual((await read()).state.activityLog.find((x:any)=>x.id===activity.id),activity);
+ console.log('G699_REAL_RESTORED_ROW_AND_HISTORY_EXACT=PASS');
  await page.locator('#megOpenRecoveryBtn').click();
  await reloadAfter('#megResolveArchivedOutboxQaBtn');
  const retired=await durable(archiveKey);
@@ -220,6 +223,7 @@ try{
  assert.equal((await read()).revision,committed.revision);
  assert.deepEqual(otherWrites,[],'Unexpected legacy writer during browser recovery');
  assert.equal(dialogs,3);
+ console.log('G699_REAL_ORIGINAL_QUEUE_EXPLICIT_ARCHIVE=PASS');
  console.log(JSON.stringify({gate:'G699_LEGACY_RECOVERY_UI_REAL_HTTP_JWT_PG17',result:'PASS',pg17:true,realLegacyCloudBootstrap:true,fullLegacyApplicationEntry:false,realSnapshotProtection:true,realChromium:true,realIndexedDB:true,restorePosts:2,restoreReceipts:1,identicalReplay:true,originalPatchReceiptAbsent:true,originalQueueArchived:true,otherWrites:0,canonicalRevision:committed.revision}));
  passed=true;
 }finally{
