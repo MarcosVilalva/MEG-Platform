@@ -185,21 +185,33 @@ try{
  await page.reload();await ready();
  assert.equal((await durable(journalKey)).operationId,operationId);
  await page.locator('#megOpenRecoveryBtn').click();
- await page.locator('#megResumeQaRestoreBtn').click();
- await page.waitForFunction(async(k:string)=>(window as any).readDurable(k).then((v:any)=>v===null),journalKey);
- assert.equal(restorePosts.length,2);assert.deepEqual(restorePosts[0],restorePosts[1]);
- await page.waitForTimeout(1100);await ready();
+ // waitForFunction with a Promise predicate can settle before the async
+ // IndexedDB predicate is true. Observe the actual success-triggered reload,
+ // then read the durable journal and exact HTTP requests in the new document.
+ const reloadAfter=async(button:string)=>{
+   const navigation=page.waitForEvent('framenavigated',{predicate:(frame:any)=>frame===page.mainFrame(),timeout:30000});
+   try{await Promise.all([navigation,page.locator(button).click()]);}
+   catch(e){throw new Error('G699_EXPECTED_SUCCESS_RELOAD_FAILED '+button+' '+String(await status()),{cause:e});}
+   await page.waitForLoadState('domcontentloaded');
+   await ready();
+ };
+ console.log('G699_REAL_RESTORE_COMMIT_AND_JOURNAL_REOPEN=PASS');
+ await reloadAfter('#megResumeQaRestoreBtn');
+ assert.equal(await durable(journalKey),null,'Confirmed replay must clear exact journal');
+ assert.equal(restorePosts.length,2,'Expected exactly one original restore and one replay');
+ assert.deepEqual(restorePosts[0],restorePosts[1]);
+ console.log('G699_REAL_RESTORE_IDENTICAL_REPLAY_AND_JOURNAL_CLEAR=PASS');
  assert.equal((await read()).revision,committed.revision);
+ assert.equal(await prisma.cloudMutationReceipt.count({where:{workspaceId:workspace.id,operationId,mutationType:'EXPLICIT_LEGACY_RESTORE_QA'}}),1);
  const canonicalAfter=(await read()).state.transactions.find((x:any)=>x.id===legacyId);
  // Do not weaken the equivalence test if real canonical projection differs.
  const {samePersistedValue}=await import('../web/src/cloud-write-ahead-core.js');
  assert.equal(samePersistedValue(canonicalAfter,canonical),true,'RESTORE_REAL_CANONICAL_ROW_DIFFERS');
  await page.locator('#megOpenRecoveryBtn').click();
- await page.locator('#megResolveArchivedOutboxQaBtn').click();
- await page.waitForFunction(async(k:string)=>(window as any).readDurable(k).then((v:any)=>v?.userConfirmed===true),archiveKey);
- await page.waitForFunction((keys:string[])=>keys.every(k=>localStorage.getItem(k)===null),[queueKey,markerKey]);
- await ready();
- const retired=await durable(archiveKey);assert.equal(retired.kind,'explicit-equivalence-not-original-receipt');
+ await reloadAfter('#megResolveArchivedOutboxQaBtn');
+ const retired=await durable(archiveKey);
+ assert.equal(retired?.userConfirmed,true,'Explicit equivalence must persist confirmation');
+ assert.equal(retired.kind,'explicit-equivalence-not-original-receipt');
  assert.deepEqual(retired.pending,pending);assert.deepEqual(retired.marker,marker);
  assert.equal(await durable('transactions'),null);assert.equal(await durable('transactions-conflict'),null);
  assert.equal(await page.evaluate((keys:string[])=>keys.every(k=>localStorage.getItem(k)===null),[queueKey,markerKey]),true);
