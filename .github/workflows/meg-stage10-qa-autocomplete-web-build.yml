@@ -12,6 +12,8 @@ on:
       - apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-edit-ack-policy.ts
       - apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-edit-ack-policy.contract.test.mjs
       - apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-durable-edit.ts
+      - apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-edit-readback-contract.ts
+      - apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-edit-readback.contract.test.mjs
       - apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-durable-edit.contract.test.mjs
       - apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-durable-edit-integration.contract.test.mjs
       - apps/web/src/meg-web-evolution/integrated-qa/PrismLaunchChoice.tsx
@@ -70,7 +72,7 @@ jobs:
       - name: Guard durable QA edit reservation
         run: |
           set -euo pipefail
-          node --experimental-strip-types --test apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-durable-edit.contract.test.mjs apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-durable-edit-integration.contract.test.mjs
+          node --import tsx --test apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-durable-edit.contract.test.mjs apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-durable-edit-integration.contract.test.mjs apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-edit-readback.contract.test.mjs
           echo G699_QA_DURABLE_EDIT_CONTRACT=PASS
       - name: Guard persistent financial operation IDs after receipt purge
         run: |

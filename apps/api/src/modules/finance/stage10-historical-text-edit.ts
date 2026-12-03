@@ -307,7 +307,7 @@ export async function updateHistoricalExpenseInIsolatedQa(
      debit:0,credit:amounts.amount,memo:nextDescription,
     }});
    }
-   const updated=await tx.financialEvent.findUniqueOrThrow({
+   let updated=await tx.financialEvent.findUniqueOrThrow({
     where:{id:current.id},
     include:{account:true,category:true,paymentMethod:true,ledgerEntries:true},
    });
@@ -334,6 +334,11 @@ export async function updateHistoricalExpenseInIsolatedQa(
       (Object.prototype.hasOwnProperty.call(raw,'group')&&reflected?.group!==(categoryForEdit?.group??''))))){
     throw new HistoricalTextEditError('LEGACY_MIRROR_VALIDATION_FAILED');
    }
+   // Source refresh can update updatedAt during the mirror writeback.
+   // Audit and receipt must describe the final row, in this same transaction.
+   updated=await tx.financialEvent.findUniqueOrThrow({
+    where:{id:current.id},include:{account:true,category:true,paymentMethod:true,ledgerEntries:true},
+   });
    // Never alter identity, status or unrelated financial fields.
    if(Math.round(Number(updated.amount)*100)!==newCents||
     Math.round(Number(updated.signedAmount)*100)!==

@@ -10,7 +10,8 @@ import {suggestionsFromCanonicalHistory} from '../stage10/autocomplete-history';
 import {readAuthorizedHistory} from '../launches/authorized-history';
 import {financeClient} from '../../app/finance-client';
 import {authenticatedRequest,readSession} from '../../app/auth-client';
-import {pendingQaEditForUser,withQaDurableEdit} from './stage10-qa-durable-edit';
+import {pendingQaEditForUser,withQaDurableEdit,recoverQaDurableEdit} from './stage10-qa-durable-edit';
+import {editReadbackPath} from './stage10-qa-edit-readback-contract';
 import {stage10LocalQaWriteOptIn,approvedQaCatalogs,toQaMonetaryExpense} from './stage10-qa-monetary-create';
 import {createStage10QaExpenseWithDurableReadback,pendingQaCreateForUser,recoverStage10QaCreateWithoutPayload} from './stage10-qa-durable-create';
 import {brlFromCanonicalDecimal,brlSignedDecimal} from '../stage10/brl-money-mask';
@@ -183,6 +184,31 @@ export default function PrismOperationalLaunches({
   });
   return()=>{cancelled=true;};
  },[qaWriteReady,readData,userId]);
+ // Read-only recovery: exact receipt, audit and event; no PATCH and no new identity.
+ useEffect(()=>{
+  if((!qaWriteReady&&!historicalWorkbenchReady)||qaSavingRef.current||
+    !pendingQaEditForUser(userId)||pendingQaCreateForUser(userId))return;
+  let cancelled=false;
+  void recoverQaDurableEdit(userId,()=>readSession()?.user?.id===userId,async(intent)=>{
+   if(!intent.readback)return {status:'blocked'};
+   if(intent.readback.kind==='monetary'?!qaWriteReady:!historicalWorkbenchReady)return {status:'pending'};
+   return authenticatedRequest<unknown>(editReadbackPath(intent.eventId,intent.operationId,intent.readback),{cache:'no-store'});
+  }).then(result=>{
+   if(cancelled||readSession()?.user?.id!==userId)return;
+   if(result==='confirmed'){
+    lastEditRef.current=null;setQaEditBlocked(false);setOverlay(value=>value==='edit'?null:value);
+    setEditId(null);setWriteRefreshRevision(v=>v+1);
+    setNotice('Edição anterior confirmada pelo recibo e histórico canônico, sem reenviar dados.');
+   }else if(result==='blocked'||result==='pending'){
+    setQaEditBlocked(true);setNotice(STAGE10_QA_EDIT_READBACK_NOTICE);
+   }
+  }).catch(()=>{
+   if(!cancelled&&readSession()?.user?.id===userId){
+    setQaEditBlocked(true);setNotice(STAGE10_QA_EDIT_READBACK_NOTICE);
+   }
+  });
+  return()=>{cancelled=true;};
+ },[qaWriteReady,historicalWorkbenchReady,userId,editId]);
  const editQaExpense=useCallback(async(draft:ExpenseDraft)=>{
   if(!qaWriteReady||!catalogs||!editId||qaSavingRef.current||qaEditBlocked)return;
   const current=readDataRef.current?.events.find(item=>item.id===editId);
@@ -228,10 +254,10 @@ export default function PrismOperationalLaunches({
        throw new Error('STAGE10_QA_EDICAO_SEM_CONFIRMACAO');
      }
      return saved;
-    },error=>stage10QaEditNeedsReadback(error,requestIssued));
+    },error=>stage10QaEditNeedsReadback(error,requestIssued),{kind:'monetary',legacyTransactionId:editId});
    lastEditRef.current=null;
    setOverlay(null);setEditId(null);setWriteRefreshRevision(v=>v+1);
-   setNotice('Alterações confirmadas na base QA e no espelho Android.');
+   setNotice('Alterações confirmadas na base financeira QA.');
   }catch(error){
    if(stage10QaEditNeedsReadback(error,requestIssued)){
     setQaEditBlocked(true);
@@ -284,7 +310,7 @@ export default function PrismOperationalLaunches({
       saved.revision!==gate.revision+1||typeof saved.updatedAt!=='string'||
       !Number.isFinite(Date.parse(saved.updatedAt)))throw new Error('A API não confirmou a edição.');
      return saved;
-    },error=>stage10QaEditNeedsReadback(error,requestIssued));
+    },error=>stage10QaEditNeedsReadback(error,requestIssued),{kind:'historical',legacyTransactionId:current.legacyTransactionId});
    lastEditRef.current=null;
    setOverlay(null);setEditId(null);setWriteRefreshRevision(v=>v+1);
    setNotice('Alteração financeira salva e confirmada no banco local de homologação.');

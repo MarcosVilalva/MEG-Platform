@@ -23,6 +23,7 @@ import { decodeCommitmentCursor } from './home-commitments-core';
 import { registerPhoenixPreviewReads } from './phoenix-preview-routes';
 import { FinancialEventMutationError, createFinancialEventProtected } from './event-mutation';
 import {readStage10QaCreateByOperation} from './stage10-qa-operation-recovery';
+import {registerStage10EditReadback} from './stage10-qa-edit-readback';
 import { stage10QaWebWriteEnabled,stage10UnificationSyntheticMirrorEnabled } from '../app-state/stage10-qa-write-gate';
 import { archiveMonetaryExpenseInSyntheticQa, Stage10SyntheticArchiveError } from './stage10-synthetic-archive';
 import { updateStage10QaMonetaryExpense,Stage10QaEditError } from './stage10-qa-financial-edit';
@@ -234,6 +235,7 @@ export async function financeRoutes(app: FastifyInstance) {
     });
   }
   if(stage10QaWebWriteEnabled()){
+    registerStage10EditReadback(app,'/events/stage10-qa-edit-operation/:operationId','monetary',stage10QaWebWriteEnabled);
     // PT90: readback estritamente QA por identidade; nunca reexecuta o POST.
     app.get('/events/stage10-qa-operation/:operationId',
       {preHandler:app.authorize(['ADMIN'])},async(request,reply)=>{

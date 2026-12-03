@@ -1,18 +1,20 @@
 /**
  * Etapa 10 QA: reserva de edição antes do PATCH, compartilhada entre abas.
  * Sem payload persistido, sem repetição automática e sem regra financeira.
- * Enquanto não houver consulta canônica de recibo de edição, ausência de ACK
- * permanece bloqueada; recarregar a tela não libera a identidade.
+ * A ausência de ACK permanece bloqueada até consulta canônica específica.
+ * Recarregar a tela, por si só, não libera a identidade.
  */
+import {buildEditReadbackIdentity,editReadbackConfirmed,validEditReadback,type EditReadbackIdentity,type EditReadbackOptions} from './stage10-qa-edit-readback-contract';
 const PROTOCOL='meg-stage10-qa-edit-durable-v1';
 type StoragePort=Pick<Storage,'getItem'|'setItem'|'removeItem'>;
 export type QaEditIntent={
- userId:string;eventId:string;operationId:string;payloadFingerprint:string;
+ userId:string;eventId:string;operationId:string;payloadFingerprint:string;readback?:EditReadbackIdentity;
 };
 function key(userId:string){return PROTOCOL+':'+encodeURIComponent(userId);}
 function valid(intent:QaEditIntent){
  return Boolean(intent.userId&&intent.eventId&&intent.operationId&&
-  /^[a-f0-9]{64}$/.test(intent.payloadFingerprint));
+  /^[a-f0-9]{64}$/.test(intent.payloadFingerprint)&&
+  (intent.readback===undefined||validEditReadback(intent.readback)));
 }
 export function pendingQaEditForUser(userId:string):boolean{
  try{return window.localStorage.getItem(key(userId))!==null;}
@@ -52,7 +54,7 @@ export async function runQaDurableEditLocked<T>(
 export async function withQaDurableEdit<T>(
  userId:string,eventId:string,operationId:string,request:unknown,
  sessionMatches:()=>boolean,submit:()=>Promise<T>,
- needsReadback:(error:unknown)=>boolean,
+ needsReadback:(error:unknown)=>boolean,recovery?:EditReadbackOptions,
 ):Promise<T>{
  if(typeof window==='undefined'||!window.navigator.locks||!globalThis.crypto?.subtle)
   throw new Error('QA_EDIT_DURABLE_LOCK_UNAVAILABLE');
@@ -61,7 +63,38 @@ export async function withQaDurableEdit<T>(
   const bytes=new TextEncoder().encode(JSON.stringify(request));
   const digest=await globalThis.crypto.subtle.digest('SHA-256',bytes);
   const payloadFingerprint=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+  const readback=recovery?await buildEditReadbackIdentity(eventId,request,recovery):undefined;
   return runQaDurableEditLocked(window.localStorage,
-   {userId,eventId,operationId,payloadFingerprint},sessionMatches,submit,needsReadback);
+   {userId,eventId,operationId,payloadFingerprint,...(readback?{readback}:{})},sessionMatches,submit,needsReadback);
  });
+}
+
+export type QaEditRecoveryResult='none'|'pending'|'blocked'|'confirmed';
+/** Must run under the same Web Lock as PATCH. Existing v1 records stay blocked. */
+export async function recoverQaDurableEditLocked(
+ storage:StoragePort,userId:string,sessionMatches:()=>boolean,
+ readback:(intent:QaEditIntent)=>Promise<unknown>,
+):Promise<QaEditRecoveryResult>{
+ if(!sessionMatches())return 'blocked';
+ const storageKey=key(userId),original=storage.getItem(storageKey);
+ if(original===null)return 'none';
+ let intent:QaEditIntent&{protocol?:string};
+ try{intent=JSON.parse(original);}catch{return 'blocked';}
+ if(!intent||intent.protocol!==PROTOCOL||intent.userId!==userId||!valid(intent)||
+  !validEditReadback(intent.readback))return 'blocked';
+ const answer=await readback(intent);
+ if(!sessionMatches()||storage.getItem(storageKey)!==original)return 'blocked';
+ if(!editReadbackConfirmed(answer,intent.eventId,intent.operationId,intent.readback)){
+  return answer&&typeof answer==='object'&&'status' in answer&&answer.status==='pending'?'pending':'blocked';
+ }
+ storage.removeItem(storageKey);
+ if(storage.getItem(storageKey)!==null)throw new Error('QA_EDIT_CLEAR_UNVERIFIED');
+ return 'confirmed';
+}
+export async function recoverQaDurableEdit(
+ userId:string,sessionMatches:()=>boolean,readback:(intent:QaEditIntent)=>Promise<unknown>,
+):Promise<QaEditRecoveryResult>{
+ if(typeof window==='undefined'||!window.navigator.locks)return 'blocked';
+ return window.navigator.locks.request(key(userId),{mode:'exclusive'},()=>
+  recoverQaDurableEditLocked(window.localStorage,userId,sessionMatches,readback));
 }

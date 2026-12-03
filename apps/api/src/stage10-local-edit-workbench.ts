@@ -11,6 +11,7 @@ import {HistoricalTextEditError,assertIsolatedHistoricalWriteDestination,
  updateHistoricalExpenseInIsolatedQa} from './modules/finance/stage10-historical-text-edit';
 import {resolveWorkspaceContext} from './modules/workspaces/service';
 import {isNormalizedPrimary} from './modules/app-state/normalization-migration';
+import {registerStage10EditReadback} from './modules/finance/stage10-qa-edit-readback';
 
 assert.equal(process.env.MEG_STAGE10_EDIT_WORKBENCH_WRITE,'1');
 assert.equal(process.env.MEG_STAGE10_HISTORICAL_DISPOSABLE_WRITE_TEST,undefined);
@@ -89,6 +90,10 @@ app.get('/finance/stage10-historical-write-gate',{
   return reply.code(409).send({allowed:false,code:'NORMALIZATION_PRIMARY_REQUIRED'});
  return {allowed:true,protocol:'stage10-historical-monetary-edit-v1',
   revision:state.revision,scope:'expense-monetary-historical'};
+});
+registerStage10EditReadback(app,'/finance/events/stage10-historical-edit-operation/:operationId','historical',()=>{
+ try{assertIsolatedHistoricalWriteDestination();return process.env.MEG_STAGE10_EDIT_WORKBENCH_WRITE==='1';}
+ catch{return false;}
 });
 const patchSchema=z.object({
  operationId:z.string().uuid(),

@@ -171,7 +171,7 @@ export async function updateStage10QaMonetaryExpense(actorId:string,eventId:stri
    });
    if(updated.count!==1)throw new Stage10QaEditError('STAGE10_QA_STALE_EVENT');
    await syncLedger(tx,current.id);
-   const updatedEvent=await tx.financialEvent.findUniqueOrThrow({
+   let updatedEvent=await tx.financialEvent.findUniqueOrThrow({
     where:{id:current.id},
     include:{account:true,category:true,paymentMethod:true,ledgerEntries:true},
    });
@@ -198,6 +198,11 @@ export async function updateStage10QaMonetaryExpense(actorId:string,eventId:stri
      ||final.summary.fingerprint!==normalizationFingerprint(rows)){
     throw new Stage10QaEditError('STAGE10_QA_MIRROR_FINGERPRINT_DIVERGENCE');
    }
+   // A mirror source refresh can change the final row version. Read it
+   // inside the same transaction before creating audit and receipt.
+   updatedEvent=await tx.financialEvent.findUniqueOrThrow({
+    where:{id:current.id},include:{account:true,category:true,paymentMethod:true,ledgerEntries:true},
+   });
    await recordFinancialAudit(tx,{
     actorId,entity:'FinancialEvent',entityId:current.id,
     action:'FINANCIAL_EVENT_UPDATED',before:current,after:updatedEvent,
