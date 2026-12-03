@@ -1,3 +1,19 @@
+# MEG WEB | CONTINUIDADE VIGENTE | 03/12/2026
+
+> **ESTADO VIGENTE: Web First, Base Unificada, Android Evolution posterior.** A decisão de 03/12 em docs/MEG-EVOLUTION-DECISAO-WEB-FIRST-20261203.md prevalece sobre registros históricos conflitantes abaixo. O histórico integral foi preservado.
+
+- Etapa 10 em andamento. Worktree isolado: /home/m_vil/meg-stage10-web-first-20261203. Branch local: stage10/web-first-edit-recovery-20261203.
+- Base R5 preservada: 3b98c094fe1e700fa69d6e34acdd6fb04ef251d3; CI 47220155857 SUCCESS documentado. Não repetir R5. Compatibilidade Android antigo não integra o caminho crítico Web First.
+- Commit de código: f3a4f34ea8904029a9b3c3963ac9d81beef02485. Recuperação durável de edição monetária e histórica por recibo exato, sem replay de PATCH. Corrigida versão final do recibo após espelhamento. Contratos diretamente afetados 28/28, build API e Web aprovados, diff check aprovado. HTTP real/JWT/PG17 sintético: ambos os escritores e readback sem escrita aprovados, limpeza comprovada.
+- Inventário: quatro backups cifrados, SHA-256 4/4 correspondente aos manifestos. Backup 29/11 candidato provisório de origem; schema Prisma R5 candidato de destino PostgreSQL unificado. Inventário e mapa em docs/MEG-WEB-FIRST-INVENTARIO-MIGRACAO-20261203.md. Nenhum backup decifrado, nenhuma restauração ou migração real; integridade lógica e completude ainda não comprovadas.
+- Próximo passo único: validar o editor React em Chrome real com API JWT e PG17 descartável, edição monetária e histórica, perda de ACK, recarga e recuperação sem nova mutação. Preservar reservas antigas sem metadados e não liberá-las automaticamente. Aprovação visual de Editar continua pendente; Novo já aprovado, preservar. Depois, seguir as demais pendências autorizadas da Etapa 10; não avançar à Etapa 11.
+- Checkpoint detalhado: docs/MEG-ETAPA10-CHECKPOINT-WEB-FIRST-EDIT-READBACK-20261203.md. Sem push, CI remota nova, preview, merge, deploy, produção, dados reais, alteração de Android ou main. Main registrado: 28703a95310c9b9b5f193ef4f3a0cbe80e121f07 (não reconferido remotamente nesta execução).
+- **Saúde do chat: Atenção.** Contexto ainda suficiente; preservar decisões e checkpoints.
+
+---
+
+## Registros históricos preservados integralmente
+
 # MEG WEB — CONTINUIDADE OFICIAL
 
 > **ATUALIZAÇÃO DE 01/11/2026 | Home 06: PRÉ-CONFIRMAÇÃO VISUAL, NÃO HOMOLOGAÇÃO.** O usuário declarou que o preview publicado melhorou bastante e autorizou guardar esta revisão como marco seguro de comparação. Versão de código `25b167f38c9a302cf83ba079227ab7887fb6870a`, confirmada `live` no Render em 01/11/2026; teste Home Panorama verde (run `41132153131`); Foundation geral permanece com falhas. Este aceite **não** autoriza merge, não homologa a Home e não dispensa validação visual futura. Melhorias devem partir da mesma base e ocorrer isoladamente. Evidência e escopo: `docs/MEG-HOME06-PRECONFIRMACAO-20261101.md`. O novo checkpoint compacto está em PR #652 (ainda Draft) e deve incorporar este registro antes de seu merge.\n\n
