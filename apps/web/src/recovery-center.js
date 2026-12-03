@@ -214,7 +214,9 @@ async function restoreQaSelection(legacyId) {
   const result = await restoreExplicitLegacyQa({
     legacyId, actorId, apiOrigin:api.origin, request,
     readState:async () => {
-      const response=await request('/app-state',{method:'GET'});
+      // The startup protection wrapper may otherwise substitute a local
+      // snapshot while a legacy outbox is parked. This is a confirmation read.
+      const response=await request('/app-state?megCloudConfirmation=1',{method:'GET'});
       if (!response.ok) throw new Error('RESTORE_QA_READ_FAILED_'+response.status);
       return response.json();
     },

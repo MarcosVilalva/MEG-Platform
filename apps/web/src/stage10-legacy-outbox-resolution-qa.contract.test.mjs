@@ -25,6 +25,7 @@ test('mismatched history, amount, duplicate canonical row, fallback state block'
  x=fixture();x.remote.state.transactions[0].amount=38;assert.throws(()=>planArchivedOutboxResolution(x),/CONTENT_OR_HISTORY_DIFFERS/);
  x=fixture();x.remote.state.transactions.push(x.remote.state.transactions[0]);assert.throws(()=>planArchivedOutboxResolution(x),/CANONICAL_READ_REQUIRED/);
  x=fixture();x.remote.normalizedPrimary=false;assert.throws(()=>planArchivedOutboxResolution(x),/CANONICAL_READ_REQUIRED/);
+ x=fixture();x.remote.protectedLocal=true;assert.throws(()=>planArchivedOutboxResolution(x),/CANONICAL_READ_REQUIRED/);
 });
 test('original storage divergence, unrelated rejection, delete or mixed operation block',()=>{
  let x=fixture();x.durablePending.upserts[0].amount=99;assert.throws(()=>planArchivedOutboxResolution(x),/STORAGE_DIVERGENCE/);

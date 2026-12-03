@@ -13,6 +13,8 @@ const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 function fail(code) { throw new Error(code); }
 function validState(state) {
   if (!present(state?.workspace?.id) || !revision(state?.revision)
+      || state?.protectedLocal === true || state?.normalizedPrimary !== true
+      || state?.dataSource !== 'normalized' || state?.integrity?.reconciled !== true
       || !Array.isArray(state?.state?.transactions)) fail('RESTORE_QA_CANONICAL_STATE_INVALID');
   return state;
 }

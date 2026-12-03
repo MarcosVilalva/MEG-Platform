@@ -1,4 +1,6 @@
 import { isFinancialState, recoveryDecision, transactionCount } from './state-recovery-core.js';
+import {stage10QaLegacyResolutionRequested} from './stage10-legacy-outbox-resolution-qa.js';
+const QA_RECOVERY_ONLY=stage10QaLegacyResolutionRequested();
 
 const VALIDATION_MODE = import.meta.env.VITE_VALIDATION_MODE === 'true' || new URLSearchParams(location.search).get('validacao') === '1';
 const STATE_KEY = 'meg-financas-state-v4-paid-fixes';
@@ -261,6 +263,14 @@ window.fetch = async function protectedFetch(input, init = {}) {
   const method = String(init.method || 'GET').toUpperCase();
   const isStateRequest = appStateRequest(url);
   const isStateWrite = isStateRequest && (method === 'PUT' || method === 'PATCH' || method === 'POST' || method === 'DELETE');
+
+  // Dedicated recovery mode must never perform old automatic PUT recovery
+  // or rewrite a canonical GET with local state. Explicit restore uses its
+  // separate authenticated route; no generic state writer is allowed here.
+  if (QA_RECOVERY_ONLY && isStateWrite)
+    return responseFromPayload({error:'QA_RECOVERY_DIRECT_STATE_WRITE_BLOCKED'},null,409);
+  if (QA_RECOVERY_ONLY && method==='GET' && exactAppStateRequest(url))
+    return originalFetch(input,init);
 
   if (isStateWrite && recoveryBlocked) {
     return responseFromPayload({ error: 'LOCAL_RECOVERY_PENDING' }, null, 409);

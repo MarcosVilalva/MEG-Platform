@@ -29,7 +29,7 @@ export function planArchivedOutboxResolution({pending,marker,durablePending,dura
     'QA_RESOLUTION_STORAGE_DIVERGENCE');
   requireThat(unique(pending.upserts)&&pending.upserts.length===1&&Array.isArray(pending.deletes)
     &&pending.deletes.length===0&&unique(pending.activities),'QA_RESOLUTION_SINGLE_ARCHIVED_UPSERT_REQUIRED');
-  requireThat(remote?.normalizedPrimary===true&&remote?.dataSource==='normalized'&&remote?.integrity?.reconciled===true
+  requireThat(remote?.protectedLocal!==true&&remote?.normalizedPrimary===true&&remote?.dataSource==='normalized'&&remote?.integrity?.reconciled===true
     &&present(remote.workspace?.id)&&present(remote.workspace?.name)&&Number.isSafeInteger(remote.revision)
     &&remote.revision>=0&&unique(remote.state?.transactions)&&Array.isArray(remote.state?.activityLog??[])
     &&unique(remote.state.activityLog??[]),'QA_RESOLUTION_CANONICAL_READ_REQUIRED');

@@ -8,7 +8,7 @@ const preview={protocol:PROTOCOL,eligible:true,legacyTransactionId:'legacy-1',
   eventId:'financial-1',expectedRevision:4,expectedArchivedAt:'2026-11-01T10:00:00.000Z',
   expectedUpdatedAt:'2026-11-01T10:00:00.000Z'};
 function fixture(){
-  const f={state:{workspace:{id:'qa-workspace'},revision:4,state:{transactions:[]}},
+  const f={state:{workspace:{id:'qa-workspace'},revision:4,normalizedPrimary:true,dataSource:'normalized',integrity:{reconciled:true},state:{transactions:[]}},
     journal:null,posts:[],gets:[],newIds:0,loseAck:false,conflict:false,cancel:false,
     badAck:false,wrongWorkspace:false,previewStatus:200,snapshot:true};
   const clone=x=>structuredClone(x);
@@ -68,4 +68,13 @@ test('unavailable preview, cancellation, missing snapshot and existing record do
   x=fixture();x.f.snapshot=false;await assert.rejects(x.run(),/SNAPSHOT_REQUIRED/);assert.equal(x.f.posts.length,0);
   x=fixture();x.f.state.state.transactions=[{id:'legacy-1'}];assert.deepEqual((await x.run()).skippedExisting,['legacy-1']);assert.equal(x.f.posts.length,0);
   x=fixture();assert.equal((await x.run({legacyId:null})).noPending,true);assert.equal(x.f.posts.length,0);
+});
+
+
+test('local-substituted or fallback read is not a canonical restoration proof',async()=>{
+  for(const override of [{protectedLocal:true},{normalizedPrimary:false},{dataSource:'app-state-fallback'},{integrity:{reconciled:false}}]){
+    const {f,run}=fixture();Object.assign(f.state,override);
+    await assert.rejects(run(),/CANONICAL_STATE_INVALID/);
+    assert.equal(f.posts.length,0);assert.equal(f.newIds,0);assert.equal(f.journal,null);
+  }
 });
