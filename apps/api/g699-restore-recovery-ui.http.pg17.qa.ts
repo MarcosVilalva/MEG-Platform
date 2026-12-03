@@ -108,8 +108,8 @@ try{
  const journalKey='stage10-legacy-restore:'+ [base,user.id,workspace.id].map(encodeURIComponent).join(':');
 
  // Serve an isolated harness entry, not a new production screen.
- // Use real legacy bootstrap and snapshot protection; do not mock MEG_CLOUD.
- const html='<!doctype html><html><head><meta charset="utf-8"></head><body><div id="cloudSyncStatus"></div><section id="settings"></section><script type="module">import "/src/startup-data-protection.js";import {bootstrapCloud} from "/src/legacy-cloud.js";import {readDurableOutboxStrict} from "/src/durable-outbox-store.js";window.readDurable=readDurableOutboxStrict;try{await bootstrapCloud();await window.MEG_INSTANT_PERSISTENCE.qaRecoveryReady();window.g699Ready=true;}catch(e){window.g699BootError=String(e);}</script></body></html>';
+ // Use real legacy cloud bootstrap and snapshot protection; not the obsolete Android updater or full app entry. Do not mock MEG_CLOUD.
+ const html='<!doctype html><html><head><meta charset="utf-8"></head><body><div id="cloudSyncStatus"></div><section id="settings"></section><script type="module">import "/src/instant-persistence.js";import "/src/recovery-center.js";import "/src/startup-data-protection-runtime.js";import {bootstrapCloud} from "/src/legacy-cloud.js";import {readDurableOutboxStrict} from "/src/durable-outbox-store.js";window.readDurable=readDurableOutboxStrict;try{await bootstrapCloud();await window.MEG_INSTANT_PERSISTENCE.qaRecoveryReady();window.g699Ready=true;}catch(e){window.g699BootError=String(e);}</script></body></html>';
  vite=await createServer({configFile:false,root:resolve('apps/web'),envFile:false,base:'/',
   server:{host:'127.0.0.1',port:55524,strictPort:true,proxy:{}},
   plugins:[{name:'g699-ci-isolated-entry',configureServer(server:any){
@@ -144,6 +144,9 @@ try{
    await route.continue();
  });
  const page=await context.newPage();
+ const pageErrors:string[]=[];
+ page.on('pageerror',(e:any)=>{pageErrors.push(String(e));console.error('G699_BROWSER_PAGE_ERROR',String(e));});
+ page.on('response',(r:any)=>{const u=new URL(r.url());if(u.origin===web&&r.status()>=400)console.error('G699_MODULE_HTTP_ERROR',r.status(),u.pathname);});
  page.on('dialog',async(d:any)=>{dialogs++;await d.accept();});
  await page.goto(web+'/__g699-seed.html');
  await page.evaluate(async(input:any)=>{
@@ -159,7 +162,8 @@ try{
    await new Promise((r,j)=>{const t=db.transaction('snapshots','readwrite');t.objectStore('snapshots').put({id:'g699-before-archive',createdAt:new Date().toISOString(),reason:'synthetic-before-archive',state:input.before.state,revision:input.before.revision});t.oncomplete=r;t.onerror=()=>j(t.error);});db.close();
  },{sessionKeys:{'meg-access-token':session.accessToken,'meg-refresh-token':session.refreshToken,'meg-auth-user':JSON.stringify(session.user)},stateKey,queueKey,markerKey,pending,marker,archived:afterArchive,before});
  const ready=async()=>{
-  await page.waitForFunction(()=>Boolean((window as any).g699Ready||(window as any).g699BootError));
+  try{await page.waitForFunction(()=>Boolean((window as any).g699Ready||(window as any).g699BootError));}
+  catch(e){throw new Error('G699_LEGACY_CLOUD_BOOTSTRAP_TIMEOUT '+JSON.stringify(pageErrors),{cause:e});}
   assert.equal(await page.evaluate(()=> (window as any).g699BootError??null),null,'Actual legacy bootstrap failed');
  };
  const durable=(key:string)=>page.evaluate((k:string)=>(window as any).readDurable(k),key);
@@ -204,7 +208,7 @@ try{
  assert.equal((await read()).revision,committed.revision);
  assert.deepEqual(otherWrites,[],'Unexpected legacy writer during browser recovery');
  assert.equal(dialogs,3);
- console.log(JSON.stringify({gate:'G699_LEGACY_RECOVERY_UI_REAL_HTTP_JWT_PG17',result:'PASS',pg17:true,realLegacyBootstrap:true,realSnapshotProtection:true,realChromium:true,realIndexedDB:true,restorePosts:2,restoreReceipts:1,identicalReplay:true,originalPatchReceiptAbsent:true,originalQueueArchived:true,otherWrites:0,canonicalRevision:committed.revision}));
+ console.log(JSON.stringify({gate:'G699_LEGACY_RECOVERY_UI_REAL_HTTP_JWT_PG17',result:'PASS',pg17:true,realLegacyCloudBootstrap:true,fullLegacyApplicationEntry:false,realSnapshotProtection:true,realChromium:true,realIndexedDB:true,restorePosts:2,restoreReceipts:1,identicalReplay:true,originalPatchReceiptAbsent:true,originalQueueArchived:true,otherWrites:0,canonicalRevision:committed.revision}));
  passed=true;
 }finally{
  await context?.close();

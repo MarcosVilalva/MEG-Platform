@@ -6,7 +6,7 @@ import {
   persistCanonicalRemoteState,
   recoveryDecision,
   transactionCount,
-} from './state-recovery-core.js';
+} from './state-recovery-policy.js';
 
 const baseline = {
   transactions: [
