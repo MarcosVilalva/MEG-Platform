@@ -1,3 +1,13 @@
+# MEG WEB | CONTINUIDADE VIGENTE | 03/12/2026 | Chrome integrado aprovado
+
+> Decisão soberana Web First, Base Unificada e Android Evolution posterior permanece vigente. Os registros anteriores abaixo são preservados integralmente, mas o próximo passo atualizado prevalece.
+- Etapa 10, worktree /home/m_vil/meg-stage10-web-first-20261203, branch local stage10/web-first-edit-recovery-20261203. Commit de evidência Chrome 3057b4524442ca18f4e4539470e2804c044becca.
+- Recuperação durável de edição monetária e histórica integrada com React real, Chrome Windows, API Fastify/JWT e PostgreSQL17 descartável: ambos PASS, perda do ACK após commit, bloqueio, reload/readback sem novo PATCH, nova edição legítima, 2 PATCH distintos/2 GET de recuperação por fluxo, sem duplicidade, erros JS zero, limpeza PASS. Checkpoint docs/MEG-ETAPA10-CHECKPOINT-WEB-FIRST-EDIT-CHROME-20261203.md. Preservar R5 e 28/28 contratos anteriores; não repetir gates sem regressão.
+- Próxima pendência funcional: Receita (status realizado canônico, métodos autorizados, reserva durável e readback; não habilitar sem validação), depois Crédito e Alimentação. Editar ainda sem aprovação visual; Novo aprovado, preservar. Etapa 10 aberta.
+- Sem push, merge, deploy, produção, dados reais ou Android atual. Saúde do chat Atenção.
+
+---
+
 # MEG WEB | CONTINUIDADE VIGENTE | 03/12/2026
 
 > **ESTADO VIGENTE: Web First, Base Unificada, Android Evolution posterior.** A decisão de 03/12 em docs/MEG-EVOLUTION-DECISAO-WEB-FIRST-20261203.md prevalece sobre registros históricos conflitantes abaixo. O histórico integral foi preservado.
