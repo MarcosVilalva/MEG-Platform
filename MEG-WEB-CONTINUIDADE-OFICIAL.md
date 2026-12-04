@@ -1,3 +1,13 @@
+# MEG WEB | CONTINUIDADE VIGENTE | 03/12/2026 | Receita ordinária integrada
+
+> Decisão soberana Web First, Base Unificada e Android Evolution posterior. Registros anteriores preservados integralmente; este próximo passo prevalece.
+- Etapa 10; worktree /home/m_vil/meg-stage10-web-first-20261203; branch stage10/web-first-edit-recovery-20261203; código Receita cc69208a4e17e3a21a31f5c25431dfb38415cac0.
+- Receita criação ordinária: API/Web build PASS, contratos focados 6/6, HTTP JWT PG17 PASS (PIX/DINHEIRO/DEPÓSITO BANCÁRIO, 370,35 realizado, fechamento 870,35, sem duplicação), Chrome React real PASS (1 POST 201 com ACK perdido, reload 2 GET readback, 1 evento/ledger/recibo, zero erros JS, cleanup PASS). Habilitação somente QA isolado explícito e catálogo autorizado. Não repetir estes gates sem regressão.
+- Checkpoint docs/MEG-ETAPA10-CHECKPOINT-WEB-FIRST-INCOME-20261203.md, também no OneDrive. Aprovação visual de Editar e Receita pendente; Novo Despesa anteriormente aprovado preservado. Próximo Crédito, depois Alimentação e pendências funcionais da Etapa 10. Não avançar Etapa 11.
+- Sem push, merge, deploy, produção, dados reais ou Android atual. Migração real não autorizada. Saúde do chat: Troca recomendada.
+
+---
+
 # MEG WEB | CONTINUIDADE VIGENTE | 03/12/2026 | Chrome integrado aprovado
 
 > Decisão soberana Web First, Base Unificada e Android Evolution posterior permanece vigente. Os registros anteriores abaixo são preservados integralmente, mas o próximo passo atualizado prevalece.
