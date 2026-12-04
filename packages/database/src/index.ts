@@ -13,3 +13,4 @@ dotenv.config({
 export const prisma = new PrismaClient();
 
 export * from '@prisma/client';
+export {canonicalIncomePaymentMethod,REQUIRED_INCOME_PAYMENT_METHODS} from '../prisma/income-payment-method-policy';

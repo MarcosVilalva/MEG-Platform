@@ -20,7 +20,8 @@ import {
 import { reconcilePrimaryAppStateFromNormalized } from './normalized-primary-writeback';
 import { normalizationWriteConflictCode, normalizationWriteConflictPayload } from './normalization-conflict-policy';
 import { LegacyRestoreError, previewLegacyRestore, restoreLegacyFinancialEventQa, stage10RestoreQaEnabled } from './legacy-restore';
-import { stage10QaWebWriteEnabled, MEG_STAGE10_QA_WRITE_PROTOCOL } from './stage10-qa-write-gate';
+import { stage10QaWebWriteEnabled, stage10QaIncomeEnabled, MEG_STAGE10_QA_WRITE_PROTOCOL } from './stage10-qa-write-gate';
+import {stage10QaIncomeCatalog} from '../finance/stage10-qa-income-catalog';
 import { stage10QaPatchPropertiesAtomically } from './stage10-qa-properties-atomic';
 
 const legacyRestoreSchema = z.object({
@@ -134,8 +135,12 @@ export async function appStateRoutes(app: FastifyInstance) {
       const context=await resolveWorkspaceContext(request.user.sub);
       if(!(await assertWriteAccess(context.workspaceId,reply)))return;
       const state=await prisma.appState.findUnique({where:{workspaceId:context.workspaceId},select:{state:true,revision:true}});
+      const income=stage10QaIncomeEnabled()?await stage10QaIncomeCatalog(prisma,context.workspace.ownerId):null;
       return {
         protocol:MEG_STAGE10_QA_WRITE_PROTOCOL,
+        workspaceId:context.workspaceId,
+        incomeSupported:Boolean(state&&isNormalizedPrimary(state.state)&&income?.ready&&context.membership.role==='ADMIN'),
+        incomePaymentMethodIds:income?.ready?income.ids:[],
         allowed:Boolean(state&&isNormalizedPrimary(state.state)),
         editSupported:Boolean(state&&isNormalizedPrimary(state.state)),
         revision:state?.revision??null,

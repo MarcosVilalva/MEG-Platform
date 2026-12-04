@@ -26,6 +26,11 @@ export function stage10UnificationSyntheticMirrorEnabled() {
   } catch { return false; }
 }
 
+export function stage10QaIncomeEnabled() {
+  return process.env.NODE_ENV==='test' && process.env.MEG_STAGE10_WEB_FIRST_INCOME_QA==='1'
+    && stage10QaWebWriteEnabled();
+}
+
 export function stage10QaWebWriteEnabled() {
   if (process.env.MEG_STAGE10_WEB_WRITE_QA !== '1'
     || process.env.MEG_STAGE10_ISOLATED_PG !== '1') return false;

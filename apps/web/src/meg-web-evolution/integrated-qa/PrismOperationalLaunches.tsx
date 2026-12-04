@@ -26,7 +26,7 @@ import './unified-qa.css';
  * Nenhuma fixture, simulação de sessão, override de fetch ou writer.
  * A rota da API e o banco não são alterados por este componente.
  */
-type Overlay='choice'|'expense'|'edit'|null;
+type Overlay='choice'|'expense'|'income'|'edit'|null;
 type Props={
  userId:string;userName:string;onHome:()=>void;
  periodMonth?:string;onPeriodChange?:(month:string)=>void;
@@ -100,6 +100,7 @@ export default function PrismOperationalLaunches({
  const [editId,setEditId]=useState<string|null>(null);
  const [notice,setNotice]=useState('');
  const [qaWriteReady,setQaWriteReady]=useState(false);
+ const [incomeGate,setIncomeGate]=useState<{workspaceId:string;methodIds:string[]}|null>(null);
  // Estabiliza onNew entre mudanças do gate. O efeito de leitura não pode
  // reiniciar e desmontar o modal por mudança de identidade do callback.
  const qaWriteReadyRef=useRef(false);
@@ -137,11 +138,18 @@ export default function PrismOperationalLaunches({
       : catalogsFromRealRead(readData)
     : null,[readData]);
  useEffect(()=>{
-  setQaWriteReady(false);
+  setQaWriteReady(false);setIncomeGate(null);
   if(!readData||!stage10LocalQaWriteOptIn())return;
   let cancelled=false;
-  void authenticatedRequest<{protocol:string;allowed:boolean}>('/app-state/stage10-qa-write-gate',{cache:'no-store'})
-   .then(result=>{if(!cancelled)setQaWriteReady(result.protocol==='meg-stage10-qa-transactional-mirror-v1'&&result.allowed===true);})
+  void authenticatedRequest<{protocol:string;allowed:boolean;incomeSupported?:boolean;workspaceId?:string;incomePaymentMethodIds?:string[]}>('/app-state/stage10-qa-write-gate',{cache:'no-store'})
+   .then(result=>{if(!cancelled){
+    const ready=result.protocol==='meg-stage10-qa-transactional-mirror-v1'&&result.allowed===true;
+    setQaWriteReady(ready);
+    if(ready&&result.incomeSupported===true&&typeof result.workspaceId==='string'&&result.workspaceId&&
+      Array.isArray(result.incomePaymentMethodIds)&&result.incomePaymentMethodIds.length===3&&
+      new Set(result.incomePaymentMethodIds).size===3&&result.incomePaymentMethodIds.every(id=>typeof id==='string'&&id))
+     setIncomeGate({workspaceId:result.workspaceId,methodIds:result.incomePaymentMethodIds});
+   }})
    .catch(()=>{if(!cancelled)setQaWriteReady(false);});
   return()=>{cancelled=true;};
  },[readData,userId]);
@@ -356,7 +364,7 @@ export default function PrismOperationalLaunches({
  },[qaWriteReady,catalogs,userId]);
  // Full historical suggestions are fetched only after the user types a query.
  // Never label the selected month's records as a complete lifetime snapshot.
- const searchHistorySuggestions=useCallback(async(query:string,signal:AbortSignal)=>{
+ const searchHistorySuggestions=useCallback(async(query:string,signal:AbortSignal,type?:'income')=>{
   const term=query.trim();
   if(term.length<2)return [];
   if(term.length>120)throw new Error('A descrição da pesquisa excedeu o limite autorizado.');
@@ -368,7 +376,7 @@ export default function PrismOperationalLaunches({
    (page,pageSize,requestSignal)=>financeClient.listEvents(page,pageSize,variant,requestSignal),
    signal,
   )));
-  const merged=reads.flat();
+  const merged=reads.flat().filter(row=>!type||row.type===type);
   const matched=suggestionsFromCanonicalHistory(
    {kind:'complete',protocol:'financial-history-v1',items:merged},term,5,
   );
@@ -383,9 +391,33 @@ export default function PrismOperationalLaunches({
     throw new Error('AUTOCOMPLETE_HISTORY_SNAPSHOT_REQUIRED');
   }
   return suggestionsFromCanonicalHistory(
-   {kind:'complete',protocol:'financial-history-v1',items:snapshot.items},term,5,
+   {kind:'complete',protocol:'financial-history-v1',items:snapshot.items.filter(row=>!type||row.type===type)},term,5,
   );
  },[]);
+ const incomeCatalogs=useMemo<ExpenseCatalogs|null>(()=>{
+  if(!readData||!incomeGate||!catalogs)return null;
+  const methods=catalogs.paymentMethods.filter(m=>m.active&&m.kind==='ordinary'&&incomeGate.methodIds.includes(m.id));
+  const categories=readData.categories.filter(c=>c.isActive&&c.type==='income').map(c=>({id:c.id,name:c.name,active:true,group:c.group??undefined}));
+  if(methods.length!==3||!categories.length||!catalogs.accounts.some(a=>a.active&&a.kind==='monetary'))return null;
+  return {...catalogs,categories,paymentMethods:methods,creditCards:[]};
+ },[readData,catalogs,incomeGate]);
+ const incomeHistory=useCallback((query:string,signal:AbortSignal)=>searchHistorySuggestions(query,signal,'income'),[searchHistorySuggestions]);
+ const createQaIncome=useCallback(async(draft:ExpenseDraft)=>{
+  if(!qaWriteReady||!incomeCatalogs||!incomeGate||qaSavingRef.current)return;
+  try{
+   const converted=toQaMonetaryExpense(draft,incomeCatalogs);
+   if(converted.amount<=0||converted.status!=='paid')throw new Error('Informe o valor positivo da receita recebida.');
+   const payload={...converted,type:'income' as const};
+   qaSavingRef.current=true;setQaSaving(true);
+   const gate=await authenticatedRequest<{protocol:string;allowed:boolean;incomeSupported?:boolean;workspaceId?:string;incomePaymentMethodIds?:string[]}>('/app-state/stage10-qa-write-gate',{cache:'no-store'});
+   if(gate.protocol!=='meg-stage10-qa-transactional-mirror-v1'||!gate.allowed||!gate.incomeSupported||gate.workspaceId!==incomeGate.workspaceId||!gate.incomePaymentMethodIds?.includes(payload.paymentMethodId))throw new Error('Catálogo ou contexto da receita não autorizado.');
+   const result=await createStage10QaExpenseWithDurableReadback(payload,userId,incomeGate.workspaceId);
+   if(result.phase==='confirmed'){
+    setOverlay(null);setWriteRefreshRevision(v=>v+1);setNotice('Receita confirmada no histórico financeiro canônico.');
+   }else setNotice('Receita ainda não confirmada ('+('reason' in result?result.reason:'estado pendente')+'). Identidade preservada.');
+  }catch(error){setNotice(error instanceof Error?error.message:'Receita não confirmada.');}
+  finally{qaSavingRef.current=false;setQaSaving(false);}
+ },[qaWriteReady,incomeCatalogs,incomeGate,userId]);
  const editDraft=useMemo(()=>readData&&catalogs&&editId?
   existingExpenseDraft(readData,catalogs,editId):null,[readData,catalogs,editId]);
  const editedEvent=useMemo(()=>readData?.events.find(e=>e.id===editId),[readData,editId]);
@@ -441,9 +473,9 @@ export default function PrismOperationalLaunches({
      <button type="button" className="meg-new-launch__close" aria-label="Fechar novo lançamento"
       title="Fechar novo lançamento" onClick={()=>setOverlay(null)}><PrismCloseGlyph/></button>
     </header>
-    <PrismLaunchChoice onBack={()=>setOverlay(null)} onChoose={type=>{
+    <PrismLaunchChoice incomeEnabled={Boolean(qaWriteReady&&incomeCatalogs)} onBack={()=>setOverlay(null)} onChoose={type=>{
      if(type==='expense')setOverlay('expense');
-     else{setOverlay(null);setNotice('Receita permanece fora do formulário monetário de despesa autorizado.');}
+     else if(type==='income'&&qaWriteReady&&incomeCatalogs)setOverlay('income');
     }}/>
    </section>
   </div>}
@@ -451,6 +483,10 @@ export default function PrismOperationalLaunches({
    catalogs={catalogs} searchHistorySuggestions={searchHistorySuggestions}
    readOnlyRealData={!qaWriteReady} saveEnabled={qaWriteReady&&!qaSaving}
    onRequestSave={createQaExpense} onBack={()=>setOverlay('choice')}/>}
+  {overlay==='income'&&incomeCatalogs&&<ExpenseForm
+   key="income-create" launchType="income" catalogs={incomeCatalogs} searchHistorySuggestions={incomeHistory}
+   readOnlyRealData={!qaWriteReady} saveEnabled={qaWriteReady&&!qaSaving}
+   onRequestSave={createQaIncome} onBack={()=>setOverlay('choice')}/>}
   {overlay==='edit'&&historicalWorkbenchReady&&editedEvent&&catalogs&&editDraft&&<ExpenseForm
    key={'historical-canonical-'+editedEvent.id} mode="edit" catalogs={catalogs}
    initialDraft={editDraft} historicalRestricted readOnlyRealData={false}

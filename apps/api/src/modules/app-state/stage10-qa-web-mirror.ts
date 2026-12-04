@@ -11,7 +11,7 @@ type Tx = Prisma.TransactionClient;
  * NA MESMA transacao que criou FinancialEvent. Se nao for reconciliavel, rollback.
  */
 export async function mirrorNewMonetaryExpenseToLegacyQa(
-  tx: Tx, workspaceId: string, ownerId: string, eventId: string, enteredAmount: number,
+  tx: Tx, workspaceId: string, ownerId: string, eventId: string, enteredAmount: number,allowIncome=false,
 ) {
   const state = await tx.appState.findUnique({
     where: { workspaceId },
@@ -28,8 +28,10 @@ export async function mirrorNewMonetaryExpenseToLegacyQa(
     where: { id: eventId },
     include: { account: true, category: true, paymentMethod: true, ledgerEntries: true },
   });
+  const income=allowIncome&&event?.type==='income';
   if (!event || event.workspaceId !== workspaceId || event.userId !== ownerId
-      || event.legacyTransactionId || event.type !== 'expense'
+      || event.legacyTransactionId || (event.type !== 'expense'&&!income)
+      || (income&&(event.status!=='paid'||enteredAmount<=0))
       || !['paid','planned','reconciled'].includes(event.status)
       || !event.account || !['checking','savings','cash'].includes(event.account.type.toLowerCase())
       || !event.paymentMethod
@@ -45,14 +47,14 @@ export async function mirrorNewMonetaryExpenseToLegacyQa(
   }
   const payload = {
     id:event.id,
-    __megStage10QaSource:'web-monetary-create-v1',
+    __megStage10QaSource:income?'web-monetary-income-create-v1':'web-monetary-create-v1',
     date:event.date.toISOString().slice(0,10),
     description:event.description,
-    type:'expense',
+    type:income?'income':'expense',
     status:event.status === 'paid' ? 'paid' : event.status === 'reconciled' ? 'reconciled' : 'pending',
-    situation:event.status === 'paid' ? 'PAGO' : event.status === 'reconciled' ? 'CONCILIADO' : 'PENDENTE',
+    situation:event.status === 'paid' ? (income?'RECEBIDO':'PAGO') : event.status === 'reconciled' ? 'CONCILIADO' : 'PENDENTE',
     amount:enteredAmount,
-    expenseAmount:Math.abs(enteredAmount),
+    ...(income?{incomeAmount:Math.abs(enteredAmount)}:{expenseAmount:Math.abs(enteredAmount)}),
     financialAccountId:event.accountId,
     category:event.category?.name || '',
     group:event.category?.group || '',

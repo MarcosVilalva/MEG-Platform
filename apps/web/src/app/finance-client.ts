@@ -260,11 +260,11 @@ export const financeClient = {
     if (filters.entity) params.set('entity', filters.entity);
     return authorizedRequest<FinancialAuditPage>(`/finance/audit?${params.toString()}`);
   },
-  getStage10QaCreateOperation: (operationId:string,month:string) => authorizedRequest<
+  getStage10QaCreateOperation: (operationId:string,month:string,workspaceId?:string) => authorizedRequest<
     | {status:'found';operationId:string;eventId:string;date:string}
     | {status:'pending';reason:string}
     | {status:'blocked';reason:string}
-  >(`/finance/events/stage10-qa-operation/${encodeURIComponent(operationId)}?month=${encodeURIComponent(month)}`,{cache:'no-store'}),
+  >(`/finance/events/stage10-qa-operation/${encodeURIComponent(operationId)}?month=${encodeURIComponent(month)}${workspaceId?'&workspaceId='+encodeURIComponent(workspaceId):''}`,{cache:'no-store'}),
   createEvent: (data: FinancialEventInput & { operationId?: string; allowDuplicate?: boolean }, expectedWorkspaceId?: string) => authorizedRequest<FinancialEvent>('/finance/events', {
     method: 'POST',
     headers: expectedWorkspaceId ? { 'X-MEG-Expected-Workspace-Id': expectedWorkspaceId } : undefined,

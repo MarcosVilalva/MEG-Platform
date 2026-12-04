@@ -29,7 +29,7 @@ test('reabertura consulta armazenamento e ambos os botões respeitam bloqueio',(
 });
 test('writer e formulário de Novo preservam fingerprint do baseline aprovado',()=>{
  const extractCreate=src=>src.slice(src.indexOf('const createQaExpense='),src.indexOf('// Full historical suggestions'));
- const extractNewForm=src=>src.slice(src.indexOf("{overlay==='choice'"),src.indexOf("{overlay==='edit'&&historicalWorkbenchReady"));
+ const extractNewForm=src=>src.slice(src.indexOf("{overlay==='expense'"),src.indexOf("{overlay==='income'"));
  assert.equal(createHash('sha256').update(extractCreate(ui)).digest('hex'),'dcb9265644f283c697e691408b9b17fd34a52cb5901e029f121afdf2e60beaef');
- assert.equal(createHash('sha256').update(extractNewForm(ui)).digest('hex'),'4bdc8ac680e9081ffa8c312fc74afdb8ecd67f065ab5cf5c2552ea723d9d14f9');
+ assert.equal(createHash('sha256').update(extractNewForm(ui)).digest('hex'),'98300664216400054ff603de9c7b64e904229cfdcf6c1ea3e35742eef1d85d66');
 });

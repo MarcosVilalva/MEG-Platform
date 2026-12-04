@@ -5,6 +5,7 @@
  */
 import {prisma} from '@meg/database';
 import {resolveWorkspaceContext} from '../workspaces/service';
+import {stage10QaIncomeEnabled} from '../app-state/stage10-qa-write-gate';
 
 export type Stage10QaOperationReadback =
   | {status:'found';operationId:string;eventId:string;date:string}
@@ -12,9 +13,10 @@ export type Stage10QaOperationReadback =
   | {status:'blocked';reason:'RECEIPT_EVENT_INCONSISTENT'};
 
 export async function readStage10QaCreateByOperation(
-  actorId:string,operationId:string,month:string,
+  actorId:string,operationId:string,month:string,expectedWorkspaceId?:string,
 ):Promise<Stage10QaOperationReadback>{
   const context=await resolveWorkspaceContext(actorId,{allowLegacyBootstrap:false});
+  if(expectedWorkspaceId&&expectedWorkspaceId!==context.workspaceId)return {status:'blocked',reason:'RECEIPT_EVENT_INCONSISTENT'};
   const receipt=await prisma.cloudMutationReceipt.findUnique({
     where:{workspaceId_operationId:{workspaceId:context.workspaceId,operationId}},
   });
@@ -30,10 +32,11 @@ export async function readStage10QaCreateByOperation(
     ||payload.legacyTransactionId!==payload.id){
     return {status:'blocked',reason:'RECEIPT_EVENT_INCONSISTENT'};
   }
+  const type=payload.type==='income'&&stage10QaIncomeEnabled()&&expectedWorkspaceId?'income':'expense';
   const event=await prisma.financialEvent.findFirst({
     where:{
       id:payload.id,workspaceId:context.workspaceId,
-      userId:context.workspace.ownerId,type:'expense',archivedAt:null,
+      userId:context.workspace.ownerId,type,archivedAt:null,
     },
     select:{id:true,date:true,legacyTransactionId:true},
   });

@@ -8,6 +8,8 @@ export type PhoenixOperationIntent = {
   month: string;
   payloadFingerprint: string;
   eventId?: string;
+  /** Fixed authenticated workspace for new income reservations. */
+  workspaceId?: string;
 };
 
 export type PhoenixAcceptedReceipt = {

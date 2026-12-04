@@ -1,8 +1,10 @@
 import { prisma } from '@meg/database';
-import { stage10QaWebWriteEnabled, stage10UnificationSyntheticMirrorEnabled } from '../app-state/stage10-qa-write-gate';
+import { stage10QaWebWriteEnabled, stage10QaIncomeEnabled, stage10UnificationSyntheticMirrorEnabled } from '../app-state/stage10-qa-write-gate';
+import {stage10QaIncomeCatalog} from './stage10-qa-income-catalog';
 import { mirrorNewMonetaryExpenseToLegacyQa } from '../app-state/stage10-qa-web-mirror';
 import { findMutationReceipt, isConsumedOperationIdentity, mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
 import { resolveWorkspaceContext } from '../workspaces/service';
+import {assertWorkspaceWriteAccess} from '../platform-admin/service';
 import { recordFinancialAudit } from './audit';
 import { financialAmountValues } from './amount-sign';
 import { activeAccountForUser, activeCategoryForUser, activePaymentMethodForUser } from './catalog-scope';
@@ -46,6 +48,8 @@ export async function createFinancialEventProtected(userId: string, input: Creat
   if (input.type === 'transfer') {
     throw new FinancialEventMutationError('TRANSFER_CONTRACT_NOT_READY');
   }
+  const isolatedIncome=stage10QaIncomeEnabled()&&input.type==='income';
+  if(isolatedIncome&&!expectedWorkspaceId)throw new FinancialEventMutationError('STAGE10_QA_INCOME_WORKSPACE_REQUIRED');
   // Cliente com contexto fixo nao pode disparar bootstrap legado.
   const workspace = await resolveWorkspaceContext(userId,
     expectedWorkspaceId ? {allowLegacyBootstrap:false} : {});
@@ -54,6 +58,10 @@ export async function createFinancialEventProtected(userId: string, input: Creat
   // devem fixar o workspace antes de POST/replay.
   if (expectedWorkspaceId && workspace.workspaceId !== expectedWorkspaceId) {
     throw new FinancialEventMutationError('WORKSPACE_CONTEXT_CHANGED');
+  }
+  if(isolatedIncome){
+    if(workspace.membership.role!=='ADMIN')throw new FinancialEventMutationError('STAGE10_QA_INCOME_WORKSPACE_ADMIN_REQUIRED');
+    await assertWorkspaceWriteAccess(workspace.workspaceId);
   }
   const dataOwnerId = workspace.workspace.ownerId;
   const requestHash = input.operationId
@@ -143,8 +151,20 @@ export async function createFinancialEventProtected(userId: string, input: Creat
       // The second path is only for a freshly initialized synthetic database.
       // This does not enable a mirror on production or a persisted QA database.
       const qaMirror = stage10QaWebWriteEnabled() || stage10UnificationSyntheticMirrorEnabled();
+      const qaIncome=qaMirror&&input.type==='income'&&stage10QaIncomeEnabled();
       if (qaMirror && input.type !== 'expense') {
-        throw new FinancialEventMutationError('STAGE10_QA_ONLY_MONETARY_EXPENSE_SUPPORTED');
+        if(!qaIncome)throw new FinancialEventMutationError('STAGE10_QA_ONLY_MONETARY_EXPENSE_SUPPORTED');
+        const income=await stage10QaIncomeCatalog(tx,dataOwnerId);
+        if(!income.ready||!paymentMethod||!income.ids.includes(paymentMethod.id))
+          throw new FinancialEventMutationError('STAGE10_QA_INCOME_CATALOG_REQUIRED');
+        if(!expectedWorkspaceId||!input.operationId||!account||!isMonetaryAccountType(account.type)||
+          !category||category.type!=='income'||input.amount<=0||
+          !Number.isSafeInteger(Math.round(input.amount*100))||Math.abs(input.amount*100-Math.round(input.amount*100))>0.00001||
+          resolvedStatus!=='paid'||!/^\d{4}-\d{2}-\d{2}$/.test(input.date)||
+          !Number.isFinite(Date.parse(input.date))||new Date(input.date).toISOString().slice(0,10)!==input.date||
+          (input.competence!==undefined&&input.competence!==input.date.slice(0,7))||
+          !input.description.trim()||input.description.trim().length>160||(input.notes??'').length>1000)
+          throw new FinancialEventMutationError('STAGE10_QA_INCOME_INPUT_INVALID');
       }
       const event = await tx.financialEvent.create({
         data: {
@@ -182,13 +202,17 @@ export async function createFinancialEventProtected(userId: string, input: Creat
 
       const qaMirrorResult = qaMirror
         ? await mirrorNewMonetaryExpenseToLegacyQa(
-            tx, workspace.workspaceId, dataOwnerId, event.id, input.amount,
+            tx, workspace.workspaceId, dataOwnerId, event.id, input.amount,qaIncome,
           )
         : null;
 
       // A resposta já pode ser montada com o retorno do INSERT. Antes havia um
       // SELECT adicional apenas para reler o evento recém-criado.
-      const result = { ...event, ledgerEntries: ledgerEntry ? [ledgerEntry] : [] };
+      // For the new income path, the audit/receipt must reference the final
+      // canonical row including identity and version after the mirror refresh.
+      const result = qaIncome?await tx.financialEvent.findUniqueOrThrow({where:{id:event.id},
+        include:{account:true,category:true,paymentMethod:true,ledgerEntries:true}}):
+        { ...event, ledgerEntries: ledgerEntry ? [ledgerEntry] : [] };
 
       await recordFinancialAudit(tx, {
         actorId: userId,

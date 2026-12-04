@@ -18,10 +18,14 @@ function optionBlock(id){
  return match[1];
 }
 
-test('Receita permanece indisponível enquanto a API QA só aceita despesa monetária',()=>{
+test('Receita bloqueada por padrão, habilitação exige catálogo canônico e autorização QA',()=>{
  assert.match(finance,/if\s*\(\s*qaMirror\s*&&\s*input\.type\s*!==\s*'expense'\s*\)/);
  assert.ok(finance.includes('STAGE10_QA_ONLY_MONETARY_EXPENSE_SUPPORTED'));
  assert.equal(optionBlock('income'),'false');
+ assert.ok(finance.includes('input.type===\'income\'&&stage10QaIncomeEnabled()'));
+ assert.ok(chooser.includes('incomeEnabled=false'));
+ assert.ok(operational.includes('incomeEnabled={Boolean(qaWriteReady&&incomeCatalogs)}'));
+ assert.ok(operational.includes('gate.workspaceId!==incomeGate.workspaceId'));
 });
 test('Despesa aprovada continua selecionável',()=>{
  assert.equal(optionBlock('expense'),'true');

@@ -256,12 +256,12 @@ export async function financeRoutes(app: FastifyInstance) {
       }
       reply.header('Cache-Control','private, no-store');
       const params=z.object({operationId:z.guid()}).safeParse(request.params);
-      const query=z.object({month:monthSchema}).safeParse(request.query);
+      const query=z.object({month:monthSchema,workspaceId:z.string().min(1).max(128).optional()}).safeParse(request.query);
       if(!params.success||!query.success)return validationError(reply,{
         params:params.success?null:params.error.flatten(),
         query:query.success?null:query.error.flatten(),
       });
-      return readStage10QaCreateByOperation(request.user.sub,params.data.operationId,query.data.month);
+      return readStage10QaCreateByOperation(request.user.sub,params.data.operationId,query.data.month,query.data.workspaceId);
     });
     app.patch('/events/:id/stage10-qa-edit', {preHandler:app.authorize(['ADMIN'])},async(request,reply)=>{
       if(!stage10QaWebWriteEnabled())return reply.code(403).send({error:'STAGE10_QA_WRITE_DISABLED'});

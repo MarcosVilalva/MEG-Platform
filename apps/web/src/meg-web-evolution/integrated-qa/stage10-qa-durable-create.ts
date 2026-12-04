@@ -37,6 +37,7 @@ function isRecord(value:unknown,userId:string):value is QaDurableCreateRecord {
     &&typeof row.payloadFingerprint==='string'&&/^[a-f0-9]{64}$/.test(row.payloadFingerprint)
     &&typeof row.month==='string'&&/^\d{4}-(0[1-9]|1[0-2])$/.test(row.month)
     &&(row.eventId===undefined||(typeof row.eventId==='string'&&row.eventId.length>0))
+    &&(row.workspaceId===undefined||(typeof row.workspaceId==='string'&&row.workspaceId.length>0))
     &&typeof row.savedAt==='string'&&!Number.isNaN(Date.parse(row.savedAt));
 }
 
@@ -58,7 +59,7 @@ export function reserveQaDurableCreateRecord(
   if(previous){
     if(previous.operationId!==intent.operationId
       ||previous.payloadFingerprint!==intent.payloadFingerprint
-      ||previous.month!==intent.month||previous.eventId!==intent.eventId){
+      ||previous.month!==intent.month||previous.eventId!==intent.eventId||previous.workspaceId!==intent.workspaceId){
       throw new Error('QA_PENDING_OPERATION_CONFLICT');
     }
     return previous;
@@ -67,7 +68,7 @@ export function reserveQaDurableCreateRecord(
   storage.setItem(storageKey(intent.userId),JSON.stringify(row));
   const persisted=readQaDurableCreateRecord(storage,intent.userId);
   if(!persisted||persisted.operationId!==intent.operationId
-    ||persisted.payloadFingerprint!==intent.payloadFingerprint) {
+    ||persisted.payloadFingerprint!==intent.payloadFingerprint||persisted.workspaceId!==intent.workspaceId) {
     throw new Error('QA_DURABLE_INTENT_SAVE_UNVERIFIED');
   }
   return persisted;
@@ -79,7 +80,7 @@ export function attachQaDurableEventId(
 ) {
   const saved=readQaDurableCreateRecord(storage,intent.userId);
   if(!saved||saved.operationId!==intent.operationId
-    ||saved.payloadFingerprint!==intent.payloadFingerprint
+    ||saved.payloadFingerprint!==intent.payloadFingerprint||saved.workspaceId!==intent.workspaceId
     ||(saved.eventId&&saved.eventId!==eventId)||!eventId){
     throw new Error('QA_DURABLE_EVENT_ID_MISMATCH');
   }
@@ -94,7 +95,7 @@ export function clearQaConfirmedCreateRecord(
 ) {
   const saved=readQaDurableCreateRecord(storage,intent.userId);
   if(!saved||saved.operationId!==intent.operationId
-    ||saved.payloadFingerprint!==intent.payloadFingerprint||saved.eventId!==eventId) {
+    ||saved.payloadFingerprint!==intent.payloadFingerprint||saved.workspaceId!==intent.workspaceId||saved.eventId!==eventId) {
     throw new Error('QA_DURABLE_CONFIRMATION_MISMATCH');
   }
   storage.removeItem(storageKey(intent.userId));
@@ -113,19 +114,19 @@ function sessionMatches(userId:string) {
 }
 
 async function createWithLock(
-  payload:FinancialEventInput,userId:string,storage:QaLocalStorage
+  payload:FinancialEventInput,userId:string,storage:QaLocalStorage,workspaceId?:string
 ):Promise<SafePhoenixAckState>{
   const fingerprint=await qaPayloadFingerprint(payload);
   const month=payload.date.slice(0,7);
   const previous=readQaDurableCreateRecord(storage,userId);
-  if(previous&&(previous.payloadFingerprint!==fingerprint||previous.month!==month)){
+  if(previous&&(previous.payloadFingerprint!==fingerprint||previous.month!==month||previous.workspaceId!==workspaceId)){
     return {phase:'blocked',intent:previous,reason:'QA_PREVIOUS_OPERATION_NOT_RECONCILED'};
   }
   if(!previous&&!globalThis.crypto?.randomUUID) {
     return {phase:'blocked',reason:'QA_CRYPTO_UNAVAILABLE'};
   }
   const intent:PhoenixOperationIntent=previous??{
-    operationId:globalThis.crypto.randomUUID(),userId,month,payloadFingerprint:fingerprint,
+    operationId:globalThis.crypto.randomUUID(),userId,month,payloadFingerprint:fingerprint,...(workspaceId?{workspaceId}:{}),
   };
 
   const state=await runSafePhoenixWriteAttempt(intent,userId,{
@@ -134,8 +135,9 @@ async function createWithLock(
       if(!stage10LocalQaWriteOptIn()||!sessionMatches(userId)) {
         return {status:'error',code:'QA_SESSION_OR_GATE_INVALID',operationId:row.operationId};
       }
-      const saved=await financeClient.createEvent({...payload,operationId:row.operationId});
-      if(!saved?.id||saved.legacyTransactionId!==saved.id){
+      if(row.workspaceId!==workspaceId)return {status:'error',code:'QA_WORKSPACE_CONTEXT_CHANGED',operationId:row.operationId};
+      const saved=await financeClient.createEvent({...payload,operationId:row.operationId},row.workspaceId);
+      if(!saved?.id||saved.legacyTransactionId!==saved.id||(payload.type==='income'&&saved.type!=='income')){
         return {status:'error',code:'QA_MIRROR_NOT_CONFIRMED',operationId:row.operationId};
       }
       attachQaDurableEventId(storage,row,saved.id);
@@ -171,8 +173,9 @@ async function createWithLock(
 
 /** Executável somente no QA local explicitamente habilitado; bloqueia abas concorrentes. */
 export async function createStage10QaExpenseWithDurableReadback(
-  payload:FinancialEventInput,userId:string
+  payload:FinancialEventInput,userId:string,workspaceId?:string
 ):Promise<SafePhoenixAckState>{
+  if(payload.type==='income'&&!workspaceId)return {phase:'blocked',reason:'QA_INCOME_WORKSPACE_REQUIRED'};
   if(!stage10LocalQaWriteOptIn()||!sessionMatches(userId)) {
     return {phase:'blocked',reason:'QA_LOCAL_WRITE_GATE_CLOSED'};
   }
@@ -184,7 +187,7 @@ export async function createStage10QaExpenseWithDurableReadback(
     return {phase:'blocked',reason:'QA_DURABLE_STORAGE_UNAVAILABLE'};
   }
   return window.navigator.locks.request(PROTOCOL+':'+encodeURIComponent(userId),
-    {mode:'exclusive'},()=>createWithLock(payload,userId,storage));
+    {mode:'exclusive'},()=>createWithLock(payload,userId,storage,workspaceId));
 }
 
 /** Utilizado só para alertar sobre tentativas não reconciliadas após reload. */
@@ -221,7 +224,7 @@ export async function recoverStage10QaCreateWithoutPayload(
       if(!sessionMatches(userId))return {phase:'blocked',intent,reason:'QA_SESSION_CHANGED_DURING_READ'};
       let lookup:Awaited<ReturnType<typeof financeClient.getStage10QaCreateOperation>>;
       try{
-        lookup=await financeClient.getStage10QaCreateOperation(intent.operationId,intent.month);
+        lookup=await financeClient.getStage10QaCreateOperation(intent.operationId,intent.month,intent.workspaceId);
       }catch{
         return {phase:'pending',intent,reason:'QA_RECOVERY_READ_UNAVAILABLE'};
       }

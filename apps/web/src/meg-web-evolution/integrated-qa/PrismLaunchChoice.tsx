@@ -18,7 +18,7 @@ const options: LaunchOption[] = [
   {
     id: 'income', title: 'Receita', subtitle: 'Entradas e recebimentos',
     tags: [{ label: 'Conta' }, { label: 'Recorrência', future: true }],
-    // API QA aceita somente despesa monetária. Não prometer criação indisponível.
+    // Habilitação somente por handshake do catálogo canônico e gate QA.
     enabled: false,
   },
   {
@@ -113,8 +113,8 @@ export function PrismCloseGlyph(){
 }
 
 export function PrismLaunchChoice({
-  onChoose, onBack,
-}: { onChoose: (type: EnabledLaunchType) => void; onBack: () => void }) {
+  onChoose, onBack, incomeEnabled=false,
+}: { onChoose: (type: EnabledLaunchType) => void; onBack: () => void; incomeEnabled?:boolean }) {
   return (
     <div className="meg-choice meg-choice--photo" data-testid="new-launch-types">
       <div className="meg-choice__body">
@@ -128,7 +128,9 @@ export function PrismLaunchChoice({
           </div>
         </div>
         <div className="meg-choice__options" role="group" aria-label="Tipos de lançamento">
-          {options.map(option => (
+          {options.map(baseOption => {
+            const option=baseOption.id==='income'?{...baseOption,enabled:incomeEnabled}:baseOption;
+            return (
             <button key={option.id} type="button"
               className={'meg-choice__option is-' + option.id}
               aria-label={option.enabled ? 'Escolher ' + option.title : option.title + ' indisponível'}
@@ -155,7 +157,7 @@ export function PrismLaunchChoice({
                 <ChoiceActionGlyph available={option.enabled}/>
               </span>
             </button>
-          ))}
+          );})}
         </div>
       </div>
       <footer className="meg-choice__footer" aria-label="Como registrar um lançamento">
