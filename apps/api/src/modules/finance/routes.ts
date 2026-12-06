@@ -1,3 +1,5 @@
+import {registerStage10QaArchive} from './stage10-qa-archive';
+import {mutationRequestHash} from '../app-state/mutation-receipt';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { createFinancialEventSchema, updateFinancialEventSchema } from './schemas';
@@ -24,7 +26,7 @@ import { registerPhoenixPreviewReads } from './phoenix-preview-routes';
 import { FinancialEventMutationError, createFinancialEventProtected } from './event-mutation';
 import {readStage10QaCreateByOperation} from './stage10-qa-operation-recovery';
 import {registerStage10EditReadback} from './stage10-qa-edit-readback';
-import { stage10QaWebWriteEnabled,stage10UnificationSyntheticMirrorEnabled } from '../app-state/stage10-qa-write-gate';
+import { stage10QaWebWriteEnabled,stage10QaIncomeEnabled,stage10UnificationSyntheticMirrorEnabled } from '../app-state/stage10-qa-write-gate';
 import { archiveMonetaryExpenseInSyntheticQa, Stage10SyntheticArchiveError } from './stage10-synthetic-archive';
 import { updateStage10QaMonetaryExpense,Stage10QaEditError } from './stage10-qa-financial-edit';
 import { FinancialEventSettlementError, settleLegacyFinancialEventProtected } from './event-settlement';
@@ -207,6 +209,7 @@ async function financialDataOwnerId(userId: string) {
 }
 
 export async function financeRoutes(app: FastifyInstance) {
+  registerStage10QaArchive(app);
   registerPhoenixPreviewReads(app);
   // Experimental endpoint. Registered only against an ephemeral, local PG17
   // identity. No production access or Android rollout is authorized.
@@ -263,6 +266,28 @@ export async function financeRoutes(app: FastifyInstance) {
       });
       return readStage10QaCreateByOperation(request.user.sub,params.data.operationId,query.data.month,query.data.workspaceId);
     });
+    if(stage10QaIncomeEnabled()){
+      registerStage10EditReadback(app,'/events/stage10-qa-income-edit-operation/:operationId','income',stage10QaIncomeEnabled);
+      app.patch('/events/:id/stage10-qa-income-edit',{preHandler:app.authorize(['ADMIN'])},async(request,reply)=>{
+        if(!stage10QaIncomeEnabled())return reply.code(403).send({error:'STAGE10_QA_WRITE_DISABLED'});
+        const p=z.object({id:z.string().min(1).max(128)}).strict().safeParse(request.params);
+        const parsed=z.object({workspaceId:z.string().min(1).max(128),operationId:z.guid(),
+          expectedUpdatedAt:z.string().datetime().refine(v=>new Date(v).toISOString()===v),expectedRevision:z.number().int().nonnegative(),
+          description:z.string().trim().min(1).max(160),date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v),
+          status:z.literal('paid'),amount:z.number().positive().finite().refine(v=>Number.isSafeInteger(Math.round(v*100))&&Math.abs(v*100-Math.round(v*100))<=0.00001),
+          accountId:z.string().min(1),categoryId:z.string().min(1),paymentMethodId:z.string().min(1),notes:z.string().max(1000)}).strict().safeParse(request.body);
+        if(!p.success||!parsed.success)return reply.code(400).send({error:'INVALID_QA_INCOME_EDIT'});
+        const {workspaceId,...input}=parsed.data;
+        try{return await updateStage10QaMonetaryExpense(request.user.sub,p.data.id,input,{workspaceId});}
+        catch(error){
+          if(error instanceof Error&&error.message==='WORKSPACE_ACCESS_REQUIRED')return reply.code(403).send({error:'WORKSPACE_ACCESS_REQUIRED'});
+          if(!(error instanceof Stage10QaEditError))throw error;
+          const safe=['STAGE10_QA_REVISION_CONFLICT','STAGE10_QA_STALE_EVENT','STAGE10_QA_SCOPE_ACCOUNT_DATE_STATUS_LOCKED','STAGE10_QA_CATALOG_DOMAIN_UNSUPPORTED','STAGE10_QA_INCOME_INPUT_INVALID','STAGE10_QA_INSUFFICIENT_ACCOUNT_BALANCE','STAGE10_QA_EDIT_DOMAIN_UNSUPPORTED'].includes(error.code);
+          const requestHash=mutationRequestHash({protocol:'meg-stage10-qa-income-edit-v1',eventId:p.data.id,...input,workspaceId,operationId:undefined});
+          return reply.code(error.code==='STAGE10_QA_INCOME_CONTEXT_INVALID'?403:error.code==='STAGE10_QA_EVENT_NOT_FOUND'?404:409).send({error:error.code,retryable:false,...(safe?{disposition:'rejected-before-commit',workspaceId,eventId:p.data.id,operationId:input.operationId,requestHash}:{})});
+        }
+      });
+    }
     app.patch('/events/:id/stage10-qa-edit', {preHandler:app.authorize(['ADMIN'])},async(request,reply)=>{
       if(!stage10QaWebWriteEnabled())return reply.code(403).send({error:'STAGE10_QA_WRITE_DISABLED'});
       const parsed=z.object({
@@ -273,7 +298,7 @@ export async function financeRoutes(app: FastifyInstance) {
         date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         status:z.enum(['planned','paid']),
         amount:z.number().finite().refine(v=>v!==0),
-        accountId:z.string().min(1),
+        accountId:z.string().min(1).nullable(),
         categoryId:z.string().min(1),
         paymentMethodId:z.string().min(1),
         notes:z.string().max(1000),

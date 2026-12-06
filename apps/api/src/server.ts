@@ -6,7 +6,7 @@ import swaggerUi from '@fastify/swagger-ui';
 import { prisma } from '@meg/database';
 import { config } from './config';
 import { registerSecurityHeaders } from './security';
-import { isAllowedOrigin } from './cors';
+import { isAllowedOrigin, registerStage09PreviewGuard } from './cors';
 import { registerAuth } from './plugins/auth';
 import { authRoutes } from './modules/auth/routes';
 import { financeRoutes } from './modules/finance/routes';
@@ -77,6 +77,7 @@ app.setErrorHandler((error, _request, reply) => {
 });
 
 registerSecurityHeaders(app);
+registerStage09PreviewGuard(app);
 
 await app.register(cors, {
   origin(origin, callback) {

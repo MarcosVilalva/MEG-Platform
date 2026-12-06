@@ -4,13 +4,16 @@
 export type HistoricalAutocompleteRow = {
   id: string;
   description: string;
+  type?: string;
   date?: unknown;
   amount?: unknown;
+  signedAmount?: unknown;
+  sourcePayload?: {kind?:unknown;[key:string]:unknown}|null;
   categoryId?: string | null;
   accountId?: string | null;
   paymentMethodId?: string | null;
   category?: { id: string; name?: string } | null;
-  account?: { id: string; name?: string } | null;
+  account?: { id: string; name?: string; type?: string } | null;
   paymentMethod?: { id: string; name?: string } | null;
 };
 
@@ -20,6 +23,10 @@ export type HistorySnapshot =
 
 export type AutocompleteSuggestion = {
   sourceEventId: string;
+  source?:'card-purchase'|'benefit-event';
+  benefitDirection?:'income'|'expense';
+  creditCardId?:string;
+  creditCardName?:string;
   description: string;
   categoryId: string | null;
   accountId: string | null;
@@ -51,6 +58,9 @@ export function suggestionsFromCanonicalHistory(
   const results: AutocompleteSuggestion[] = [];
   for (const row of snapshot.items) {
     if (!row || typeof row.description !== 'string' || !fold(row.description).includes(term)) continue;
+    const benefit=fold(row.account?.type??'')==='benefit'||fold(row.paymentMethod?.name??'')==='verocard';
+    // A returned benefit expense is a credit, never a new consumption suggestion.
+    if(row.sourcePayload?.kind==='meg-stage10-qa-benefit-reversal-v1'||(benefit&&row.type==='expense'&&Number(row.signedAmount)>0))continue;
     const description = row.description.trim();
     if (!description) continue;
     const categoryId = row.categoryId ?? row.category?.id ?? null;
@@ -61,6 +71,7 @@ export function suggestionsFromCanonicalHistory(
     distinct.add(signature);
     results.push({
       sourceEventId: row.id,
+      ...(benefit?{source:'benefit-event' as const,...(row.type==='income'||row.type==='expense'?{benefitDirection:row.type}:{})}:{}),
       description,
       categoryId,
       accountId,

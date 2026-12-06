@@ -121,9 +121,17 @@ export async function refreshAuthSession(): Promise<AuthSession | null> {
   return refreshInFlight;
 }
 
-export async function authenticatedRequest<T>(path: string, init?: RequestInit): Promise<T> {
+export async function authenticatedRequest<T>(path: string, init?: RequestInit, options?: {
+  expectedUserId?: string;
+  retryUnauthorized?: boolean;
+}): Promise<T> {
+  const verifyUser=()=>{
+    if(options?.expectedUserId!==undefined&&readSession()?.user?.id!==options.expectedUserId)
+      throw new Error('AUTHENTICATED_REQUEST_SESSION_CHANGED');
+  };
+  verifyUser();
   const method = String(init?.method || 'GET').toUpperCase();
-  const cacheKey = method === 'GET' && init?.cache !== 'no-store' && !init?.signal ? path : '';
+  const cacheKey = method === 'GET' && init?.cache !== 'no-store' && !init?.signal && !options?.expectedUserId ? path : '';
   const cached = cacheKey ? responseCache.get(cacheKey) : undefined;
   if (cached && Date.now() - cached.storedAt < CACHE_TTL) return cached.value as T;
   if (cacheKey && requestsInFlight.has(cacheKey)) return requestsInFlight.get(cacheKey) as Promise<T>;
@@ -137,13 +145,18 @@ export async function authenticatedRequest<T>(path: string, init?: RequestInit):
       signal: init?.signal || AbortSignal.timeout(45_000),
       headers: { ...(init?.body == null ? {} : { 'Content-Type': 'application/json' }), Authorization: `Bearer ${accessToken}`, ...(init?.headers || {}) }
     });
+    verifyUser();
     let response = await send(session.accessToken);
-    if (response.status === 401) {
+    verifyUser();
+    if (response.status === 401 && options?.retryUnauthorized!==false) {
       session = await refreshAuthSession();
       if (!session) throw Object.assign(new Error('UNAUTHORIZED'), { status: 401 });
+      verifyUser();
       response = await send(session.accessToken);
+      verifyUser();
     }
     const payload = response.status === 204 ? undefined : await response.json().catch(() => ({}));
+    verifyUser();
     if (!response.ok) throw responseError(payload, response.status);
     if (cacheKey) {
       if (requestEpoch === cacheEpoch) responseCache.set(cacheKey, { value: payload, storedAt: Date.now() });

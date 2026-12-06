@@ -12,6 +12,11 @@ export function stage10LocalQaWriteOptIn(){
   } catch {return false;}
 }
 
+export function pendingAccountGuidance(category?:{name:string;group?:string}|null){
+ const key=(v:unknown)=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toUpperCase();
+ return Boolean(category&&(key(category.name)==='FIXO'||key(category.group)==='FIXO'));
+}
+
 function ordinaryMethod(name:string){
   const key=name.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toUpperCase();
   return !/CREDITO|CARTAO|VEROCARD/.test(key);
@@ -42,7 +47,7 @@ export function approvedQaCatalogs(data:{
  */
 export type QaMonetaryExpenseInput=FinancialEventInput & {
  type:'expense';status:'paid'|'planned';
- accountId:string;categoryId:string;paymentMethodId:string;
+ accountId?:string;categoryId:string;paymentMethodId:string;
 };
 
 export function toQaMonetaryExpense(draft:ExpenseDraft,catalogs:ExpenseCatalogs):QaMonetaryExpenseInput {
@@ -51,7 +56,8 @@ export function toQaMonetaryExpense(draft:ExpenseDraft,catalogs:ExpenseCatalogs)
   const category=catalogs.categories.find(x=>x.active&&x.id===draft.categoryId);
   const method=catalogs.paymentMethods.find(x=>x.active&&x.id===draft.paymentMethodId&&x.kind==='ordinary');
   const account=catalogs.accounts.find(x=>x.active&&x.id===draft.accountId&&x.kind==='monetary');
-  if (!category||!method||!account) throw new Error('STAGE10_QA_CATALOGO_INVALIDO');
+  if (!category||!method||(!account&&(draft.requestedStatus!=='planned'||Boolean(draft.accountId)))) throw new Error('STAGE10_QA_CATALOGO_INVALIDO');
+  if(!account&&pendingAccountGuidance(category))throw new Error('Categoria FIXO exige conta monetaria. Selecione Paga e informe a conta.');
   if (!ordinaryMethod(method.name))throw new Error('STAGE10_QA_METODO_ESPECIAL');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.date)
     || new Date(draft.date+'T12:00:00Z').toISOString().slice(0,10)!==draft.date) {
@@ -60,11 +66,12 @@ export function toQaMonetaryExpense(draft:ExpenseDraft,catalogs:ExpenseCatalogs)
   if (!/^-?(?:0|[1-9]\d*)\.\d{2}$/.test(draft.amountInput))throw new Error('STAGE10_QA_VALOR_INVALIDO');
   const amount=Number(draft.amountInput);
   if (!Number.isFinite(amount)||amount===0)throw new Error('STAGE10_QA_VALOR_ZERO');
+  if(!account&&amount<0)throw new Error('STAGE10_QA_PENDING_REFUND_UNSUPPORTED');
   const description=draft.description.trim();
   if (!description||description.length>160||draft.notes.length>1000)throw new Error('STAGE10_QA_TEXTO_INVALIDO');
   return {
     description,type:'expense',status:draft.requestedStatus,date:draft.date,
-    amount,categoryId:category.id,paymentMethodId:method.id,accountId:account.id,
+    amount,categoryId:category.id,paymentMethodId:method.id,...(account?{accountId:account.id}:{}),
     notes:draft.notes.trim(),
   };
 }

@@ -616,6 +616,7 @@ model CardPurchase {
   cardId       String
   categoryId   String?
   description  String
+  notes        String?
   totalAmount  Decimal
   purchaseDate DateTime
   installments Int      @default(1)
@@ -627,7 +628,11 @@ model CardPurchase {
   card         CreditCard @relation(fields: [cardId], references: [id], onDelete: Cascade)
   category     Category?  @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   entries      CardInstallment[]
+  reversalOfPurchaseId String?
+  reversalOfPurchase CardPurchase? @relation("CardPurchaseReversal", fields: [reversalOfPurchaseId], references: [id], onDelete: NoAction)
+  reversals CardPurchase[] @relation("CardPurchaseReversal")
 
+  @@index([reversalOfPurchaseId])
   @@index([userId, purchaseDate])
   @@index([cardId, status])
 }

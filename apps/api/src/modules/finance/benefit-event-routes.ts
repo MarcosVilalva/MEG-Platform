@@ -1,3 +1,4 @@
+import {registerStage10QaBenefitCreate} from './stage10-qa-benefit-create';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { BenefitEventMutationError, createBenefitEventProtected, updateBenefitEventProtected } from './benefit-event-mutation';
@@ -39,6 +40,7 @@ function benefitError(reply: FastifyReply, error: unknown) {
 }
 
 export async function financeBenefitEventRoutes(app: FastifyInstance) {
+  registerStage10QaBenefitCreate(app);
   app.post('/benefit-events', { preHandler: app.authorize([...writeRoles]) }, async (request, reply) => {
     const parsed = benefitEventSchema.safeParse(request.body);
     if (!parsed.success) return validationError(reply, parsed.error.flatten());

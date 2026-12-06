@@ -39,3 +39,15 @@ export function brlSignedDecimal(state:BRLInput):string|null {
  const full=state.digits.padStart(3,'0');
  return (state.negative?'-':'')+full.slice(0,-2)+'.'+full.slice(-2);
 }
+
+/** Presentation of a stored expense, including a historical positive signed
+ * amount (refund). Cross-check both canonical decimal fields before editing.
+ * This maps the stored sign to the input convention; it never computes balance. */
+export function brlFromCanonicalExpense(amount:string|number,signedAmount:string|number):BRLInput|null{
+ const base=brlFromCanonicalDecimal(String(amount)),signed=String(signedAmount);
+ if(!base||! /^-?\d+(?:\.\d{1,2})?$/.test(signed))return null;
+ const negative=signed.startsWith('-');
+ const magnitude=brlFromCanonicalDecimal(negative?signed.slice(1):signed);
+ if(!magnitude||magnitude.digits!==base.digits)return null;
+ return {...base,negative:!negative};
+}

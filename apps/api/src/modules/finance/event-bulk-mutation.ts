@@ -1,5 +1,9 @@
+import {stage10QaArchiveEnabled} from './stage10-qa-archive-gate';
+import {isNormalizedPrimary} from '../app-state/normalization-migration';
+import {assertWorkspaceWriteAccess} from '../platform-admin/service';
+import {isMonetaryAccountType} from './financial-policy';
 import { Prisma, prisma } from '@meg/database';
-import { mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
+import { isConsumedOperationIdentity, mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
 import { writeBackNormalizedEventsToAppState } from '../app-state/normalized-primary-writeback';
 import { resolveWorkspaceContext } from '../workspaces/service';
 import { recordFinancialAudit } from './audit';
@@ -364,25 +368,54 @@ export async function updateFinancialEventsBulkProtected(userId: string, rawInpu
   }
 }
 
-export async function archiveFinancialEventsBulkProtected(userId: string, rawInput: BulkEventArchiveInput) {
+export async function archiveFinancialEventsBulkProtected(userId: string, rawInput: BulkEventArchiveInput,qa?:{workspaceId:string;expectedRevision:number}) {
   const ids = canonicalIds(rawInput.ids);
   const input = { ...rawInput, ids };
-  const workspace = await resolveWorkspaceContext(userId);
+  if(qa&&(!stage10QaArchiveEnabled()||ids.length!==1||!input.expectedUpdatedAtById?.[ids[0]]))
+    throw new FinancialEventMutationError('QA_ARCHIVE_GATE_OR_SCOPE_INVALID');
+  const workspace = await resolveWorkspaceContext(userId,qa?{allowLegacyBootstrap:false}:{});
+  if(qa&&(qa.workspaceId!==workspace.workspaceId||workspace.membership.role!=='ADMIN'))
+    throw new FinancialEventMutationError('QA_ARCHIVE_CONTEXT_INVALID');
+  if(qa)await assertWorkspaceWriteAccess(workspace.workspaceId);
+  const mutationType=qa?'STAGE10_QA_WEB_ARCHIVE':'FINANCIAL_EVENT_BULK_ARCHIVE';
   const dataOwnerId = workspace.workspace.ownerId;
-  const requestHash = mutationRequestHash({ ids, archive: true, expectedUpdatedAtById: input.expectedUpdatedAtById || null });
+  const requestHash = mutationRequestHash({ ids, archive: true, expectedUpdatedAtById: input.expectedUpdatedAtById || null,...(qa?{protocol:'meg-stage10-qa-archive-v1',workspaceId:qa.workspaceId,expectedRevision:qa.expectedRevision}:{}) });
 
   try {
     return await serializableFinancialTransaction(async (tx) => {
+      if(qa&&!await tx.workspaceMember.findFirst({where:{workspaceId:qa.workspaceId,userId,role:'ADMIN',status:'ACTIVE',isActive:true,workspace:{isActive:true,ownerId:dataOwnerId}},select:{id:true}}))
+        throw new FinancialEventMutationError('QA_ARCHIVE_CONTEXT_INVALID');
       const previous = await tx.cloudMutationReceipt.findUnique({
         where: { workspaceId_operationId: { workspaceId: workspace.workspaceId, operationId: input.operationId } },
       });
       if (previous) {
         if (previous.requestHash !== requestHash) throw new FinancialEventMutationError('OPERATION_ID_REUSED');
+        if(qa){
+          const audits=await tx.auditLog.findMany({where:{userId,entity:'FinancialEvent',entityId:ids[0],action:'FINANCIAL_EVENT_ARCHIVED',metadata:{contains:'"operationId":"'+input.operationId+'"'}},select:{metadata:true}});
+          const valid=audits.some(row=>{try{const m=JSON.parse(row.metadata??'null'),c=m?.context;return c?.protocol==='meg-stage10-qa-archive-v1'&&c?.operationId===input.operationId&&c?.workspaceId===qa.workspaceId&&c?.expectedRevision===qa.expectedRevision&&m?.before?.updatedAt===input.expectedUpdatedAtById?.[ids[0]]&&m?.after?.archivedAt===jsonRecord(previous.response).archivedAt;}catch{return false;}});
+          if(previous.mutationType!==mutationType||!valid)throw new FinancialEventMutationError('OPERATION_ID_REUSED');
+        }
         return replayResponse(previous.response);
       }
-
+      if(qa&&await isConsumedOperationIdentity(tx,qa.workspaceId,input.operationId))throw new FinancialEventMutationError('OPERATION_ID_REUSED');
       const before = await readEditableEvents(tx, dataOwnerId, ids);
       assertExpectedEventVersions(before, input.expectedUpdatedAtById);
+      let qaStateRevision:number|undefined;
+      if(qa){
+        const state=await tx.appState.findUnique({where:{workspaceId:qa.workspaceId},select:{revision:true,state:true}});
+        if(!state||!isNormalizedPrimary(state.state)||state.revision!==qa.expectedRevision)throw new FinancialEventMutationError('QA_ARCHIVE_REVISION_CONFLICT');
+        const e=before[0],raw=jsonRecord(e.sourcePayload),rows=jsonRecord(state.state).transactions;
+        const eligible=e.workspaceId===qa.workspaceId&&e.legacyTransactionId===e.id&&raw.id===e.id&&
+          (e.type==='expense'&&raw.__megStage10QaSource==='web-monetary-create-v1'&&Number(e.signedAmount)<0&&['paid','planned'].includes(e.status)||
+           e.type==='income'&&raw.__megStage10QaSource==='web-monetary-income-create-v1'&&Number(e.signedAmount)>0&&e.status==='paid')&&
+          ((e.account&&isMonetaryAccountType(e.account.type))||(e.type==='expense'&&e.status==='planned'&&e.accountId===null&&e.account===null&&raw.financialAccountId===null))&&e.paymentMethod&&e.paymentMethod.type!=='credit'&&
+          Array.isArray(rows)&&rows.filter(row=>jsonRecord(row).id===e.id).length===1&&
+          (e.status==='planned'?e.ledgerEntries.length===0:e.ledgerEntries.length===1&&e.ledgerEntries[0].accountId===e.accountId&&
+            e.ledgerEntries[0].date.getTime()===e.date.getTime()&&
+            (e.type==='expense'?Number(e.ledgerEntries[0].debit)===0&&String(e.ledgerEntries[0].credit)===String(e.amount):Number(e.ledgerEntries[0].credit)===0&&String(e.ledgerEntries[0].debit)===String(e.amount)));
+        if(!eligible||await tx.importedRow.findFirst({where:{eventId:e.id},select:{id:true}}))throw new FinancialEventMutationError('QA_ARCHIVE_DOMAIN_UNSUPPORTED');
+        qaStateRevision=state.revision;
+      }
       const archivedAt = new Date();
       try {
         await assertEventMutationsPreserveMonetaryBalance(tx, dataOwnerId,
@@ -418,29 +451,31 @@ export async function archiveFinancialEventsBulkProtected(userId: string, rawInp
             bulk: true,
             selectionSize: ids.length,
             workspaceId: workspace.workspaceId,
+            ...(qa?{protocol:'meg-stage10-qa-archive-v1',expectedRevision:qa.expectedRevision}:{}),
           },
         });
       }
 
-      await writeBackNormalizedEventsToAppState(
+      const mirror=await writeBackNormalizedEventsToAppState(
         tx,
         workspace.workspaceId,
         [],
         before.map((event) => event.legacyTransactionId).filter((id): id is string => Boolean(id)),
       );
 
-      const response = { ids, archived: ids.length, idempotentReplay: false };
+      if(qa&&(!mirror.active||!mirror.changed||mirror.revision!==qaStateRevision!+1))throw new FinancialEventMutationError('QA_ARCHIVE_MIRROR_NOT_CONFIRMED');
+      const response = { ids, archived: ids.length, idempotentReplay: false,...(qa?{id:ids[0],workspaceId:qa.workspaceId,archivedAt:archivedAt.toISOString(),revision:mirror.revision}:{}) };
       await createReceipt(tx, {
         workspaceId: workspace.workspaceId,
         operationId: input.operationId,
         requestHash,
-        mutationType: 'FINANCIAL_EVENT_BULK_ARCHIVE',
+        mutationType,
         response,
       });
       return response;
     });
   } catch (error) {
-    if (isUniqueConflict(error)) {
+    if (!qa&&isUniqueConflict(error)) {
       const previous = await prisma.cloudMutationReceipt.findUnique({
         where: { workspaceId_operationId: { workspaceId: workspace.workspaceId, operationId: input.operationId } },
       });

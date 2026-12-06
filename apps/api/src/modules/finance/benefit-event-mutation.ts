@@ -1,3 +1,6 @@
+import {benefitReversalLink,linkedBenefitReversals} from './benefit-reversal-link';
+import {isNormalizedPrimary} from '../app-state/normalization-migration';
+import {stage10QaBenefitCatalog} from './stage10-qa-benefit-catalog';
 import { Prisma, prisma, UserRole, UserStatus } from '@meg/database';
 import { isConsumedOperationIdentity, mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
 import { writeBackNormalizedEventsToAppState } from '../app-state/normalized-primary-writeback';
@@ -49,6 +52,16 @@ export class BenefitEventMutationError extends Error {
   constructor(public code: string, public details?: Record<string, unknown>) {
     super(code);
   }
+}
+
+/** QA requests already validate exact two-place cents. Persist Decimal, not JS float. */
+function qaBenefitAmountValues(type: 'income'|'expense', amount:number) {
+  const cents=Math.round(amount*100);
+  if(!Number.isSafeInteger(cents)||cents<=0||Number((cents/100).toFixed(2))!==amount)
+    throw new BenefitEventMutationError('QA_BENEFIT_AMOUNT_PRECISION_INVALID');
+  const n=BigInt(cents);
+  const decimal=new Prisma.Decimal((n/100n).toString()+'.'+(n%100n).toString().padStart(2,'0'));
+  return {amount:decimal,signedAmount:type==='income'?decimal:decimal.negated()};
 }
 
 function normalizeText(value: unknown) {
@@ -219,9 +232,11 @@ export async function updateBenefitEventProtected(
   userId: string,
   eventId: string,
   input: BenefitEventUpdateInput,
+  qa?: {expectedWorkspaceId:string},
 ): Promise<BenefitEventMutationResult> {
   assertBaseInput(input);
-  const workspace = await resolveWorkspaceContext(userId);
+  const workspace = await resolveWorkspaceContext(userId,qa?{allowLegacyBootstrap:false}:{});
+  if(qa&&workspace.workspaceId!==qa.expectedWorkspaceId)throw new BenefitEventMutationError('WORKSPACE_CONTEXT_CHANGED');
   const dataOwnerId = workspace.workspace.ownerId;
   const requestHash = mutationRequestHash({
     contract: 'benefit-update',
@@ -234,11 +249,25 @@ export async function updateBenefitEventProtected(
   try {
     return await serializableFinancialTransaction(async (tx) => {
       await assertBenefitWorkspaceWriteRole(tx, workspace.workspaceId, userId);
+      if(qa){
+        const member=await tx.workspaceMember.findFirst({where:{workspaceId:qa.expectedWorkspaceId,userId,isActive:true,status:'ACTIVE',role:'ADMIN',workspace:{isActive:true,ownerId:dataOwnerId}},select:{id:true}});
+        const state=await tx.appState.findUnique({where:{workspaceId:qa.expectedWorkspaceId},select:{state:true}});
+        if(!member||!state||!isNormalizedPrimary(state.state)||!input.expectedUpdatedAt)
+          throw new BenefitEventMutationError('WORKSPACE_CONTEXT_CHANGED');
+      }
       const previous = await tx.cloudMutationReceipt.findUnique({
         where: { workspaceId_operationId: { workspaceId: workspace.workspaceId, operationId: input.operationId } },
       });
       if (previous) {
         if (previous.requestHash !== requestHash) throw new BenefitEventMutationError('OPERATION_ID_REUSED');
+        if(qa){
+          const audit=await tx.auditLog.findFirst({where:{userId,entity:'FinancialEvent',entityId:eventId,action:'BENEFIT_EVENT_UPDATED',metadata:{contains:'"operationId":"'+input.operationId+'"'}},select:{metadata:true}});
+          let verified=false;
+          try{const a=JSON.parse(audit?.metadata??'null'),saved=previous.response as Record<string,unknown>;
+            verified=a?.context?.operationId===input.operationId&&a?.context?.workspaceId===workspace.workspaceId&&a?.context?.contract==='benefit'&&a?.before?.updatedAt===input.expectedUpdatedAt&&a?.after?.id===eventId&&a?.after?.updatedAt===saved.updatedAt;
+          }catch{/* fail closed */}
+          if(!verified||previous.mutationType!=='BENEFIT_EVENT_UPDATE')throw new BenefitEventMutationError('OPERATION_ID_REUSED');
+        }
         return replayResponse(previous.response);
       }
       // An expired or purged receipt does not release this operationId.
@@ -247,10 +276,12 @@ export async function updateBenefitEventProtected(
       }
 
       const before = await tx.financialEvent.findFirst({
-        where: { id: eventId, userId: dataOwnerId, archivedAt: null },
+        where: { id: eventId, userId: dataOwnerId, archivedAt: null, ...(qa?{workspaceId:qa.expectedWorkspaceId}:{}) },
         include: { account: true, category: true, paymentMethod: true, ledgerEntries: true },
       });
       if (!before) throw new BenefitEventMutationError('BENEFIT_EVENT_NOT_FOUND');
+      if(benefitReversalLink(before.sourcePayload)||await tx.financialEvent.findFirst({where:linkedBenefitReversals(workspace.workspaceId,eventId),select:{id:true}}))
+        throw new BenefitEventMutationError('QA_BENEFIT_REVERSAL_LINK_PROTECTED');
       if (!isBenefitFinancialEvent(before)) throw new BenefitEventMutationError('BENEFIT_EVENT_DOMAIN_MISMATCH');
       if (input.expectedUpdatedAt && before.updatedAt.toISOString() !== input.expectedUpdatedAt) {
         throw new BenefitEventMutationError('FINANCIAL_EVENT_STALE_VERSION', {
@@ -260,6 +291,17 @@ export async function updateBenefitEventProtected(
         });
       }
 
+      if(qa){
+        const binding=await stage10QaBenefitCatalog(tx,dataOwnerId);
+        if(!binding.ready||binding.accountId!==input.accountId||binding.paymentMethodId!==input.paymentMethodId||
+           before.type!=='expense'||input.type!=='expense'||before.status!=='paid'||before.legacyTransactionId!==null||
+           before.accountId!==input.accountId||before.paymentMethodId!==input.paymentMethodId||
+           before.ledgerEntries.length!==1||before.ledgerEntries[0].accountId!==before.accountId||
+           Number(before.ledgerEntries[0].debit)!==0||String(before.ledgerEntries[0].credit)!==String(before.amount)||
+           Number(before.signedAmount)!==-Number(before.amount)||
+           before.ledgerEntries[0].date.getTime()!==before.date.getTime())
+          throw new BenefitEventMutationError('QA_BENEFIT_EDIT_SCOPE_INVALID');
+      }
       const [account, paymentMethod, category] = await Promise.all([
         activeAccountForUser(tx, dataOwnerId, input.accountId),
         activePaymentMethodForUser(tx, dataOwnerId, input.paymentMethodId),
@@ -297,12 +339,13 @@ export async function updateBenefitEventProtected(
           status: 'paid',
           date: new Date(`${input.date}T12:00:00.000Z`),
           competence: input.date.slice(0, 7),
-          amount: values.amount,
-          signedAmount: values.signedAmount,
+          amount: qa ? qaBenefitAmountValues(input.type,input.amount).amount : values.amount,
+          signedAmount: qa ? qaBenefitAmountValues(input.type,input.amount).signedAmount : values.signedAmount,
           accountId: account.id,
           categoryId: category?.id || null,
           paymentMethodId: paymentMethod.id,
           notes: input.notes?.trim() || null,
+          ...(qa?{updatedAt:new Date(Math.max(Date.now(),before.updatedAt.getTime()+1))}:{}),
         },
       });
       const updated = await tx.financialEvent.findUnique({ where: { id: eventId } });
@@ -312,8 +355,8 @@ export async function updateBenefitEventProtected(
           eventId,
           date: updated.date,
           accountId: account.id,
-          debit: Number(updated.signedAmount) >= 0 ? Number(updated.amount) : 0,
-          credit: Number(updated.signedAmount) < 0 ? Number(updated.amount) : 0,
+          debit: Number(updated.signedAmount) >= 0 ? (qa ? updated.amount : Number(updated.amount)) : 0,
+          credit: Number(updated.signedAmount) < 0 ? (qa ? updated.amount : Number(updated.amount)) : 0,
           memo: updated.description,
         },
       });
@@ -366,7 +409,7 @@ export async function updateBenefitEventProtected(
       return response;
     });
   } catch (error) {
-    if (isUniqueConflict(error)) {
+    if (!qa && isUniqueConflict(error)) {
       const previous = await prisma.cloudMutationReceipt.findUnique({
         where: { workspaceId_operationId: { workspaceId: workspace.workspaceId, operationId: input.operationId } },
       });
@@ -431,6 +474,7 @@ export async function createBenefitEventProtected(
           type: input.type,
           status: 'paid',
           date: input.date,
+          notes: input.notes,
           amount: values.amount,
           signedAmount: values.signedAmount,
           accountId: account.id,
@@ -471,8 +515,8 @@ export async function createBenefitEventProtected(
           status: 'paid',
           date: new Date(`${input.date}T12:00:00.000Z`),
           competence: input.date.slice(0, 7),
-          amount: values.amount,
-          signedAmount: values.signedAmount,
+          amount: expectedWorkspaceId ? qaBenefitAmountValues(input.type,input.amount).amount : values.amount,
+          signedAmount: expectedWorkspaceId ? qaBenefitAmountValues(input.type,input.amount).signedAmount : values.signedAmount,
           accountId: account.id,
           categoryId: category?.id,
           paymentMethodId: paymentMethod.id,
@@ -485,8 +529,8 @@ export async function createBenefitEventProtected(
           eventId: event.id,
           date: event.date,
           accountId: account.id,
-          debit: Number(event.signedAmount) >= 0 ? Number(event.amount) : 0,
-          credit: Number(event.signedAmount) < 0 ? Number(event.amount) : 0,
+          debit: Number(event.signedAmount) >= 0 ? (expectedWorkspaceId ? event.amount : Number(event.amount)) : 0,
+          credit: Number(event.signedAmount) < 0 ? (expectedWorkspaceId ? event.amount : Number(event.amount)) : 0,
           memo: event.description,
         },
       });

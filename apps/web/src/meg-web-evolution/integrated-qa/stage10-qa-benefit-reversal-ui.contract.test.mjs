@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {validateReversalSnapshot,reversalFormRequest,reversalSnapshotPath,reversalMoneyLabel} from './stage10-qa-benefit-reversal-contract.ts';
+const binding={accountId:'benefit',paymentMethodId:'verocard'};
+const snapshot={workspaceId:'w',sourceEventId:'source',expectedUpdatedAt:'2026-12-02T12:00:00.000Z',description:'Synthetic food',sourceDate:'2026-12-02',...binding,originalDecimal:'75.01',reversedDecimal:'30.01',remainingDecimal:'45.00',eligible:true};
+test('snapshot reads only matching workspace/source/binding and exact canonical data',()=>{
+ assert.deepEqual(validateReversalSnapshot(snapshot,'w','source',binding),snapshot);
+ assert.equal(reversalSnapshotPath('source','w'),'/finance/stage10-qa-benefit-events/source/reversal-snapshot?workspaceId=w');
+ for(const patch of [{workspaceId:'other'},{sourceEventId:'other'},{accountId:'monetary'},{paymentMethodId:'pix'},{eligible:false},{remainingDecimal:'0.00'},{originalDecimal:'75.01000000000001'},{sourceDate:'2026-02-30'},{reversedDecimal:-30.01},{remainingDecimal:'-1.00'},{unexpected:true}])assert.throws(()=>validateReversalSnapshot({...snapshot,...patch},'w','source',binding));
+ assert.deepEqual(validateReversalSnapshot({...snapshot,reversedDecimal:'75.01',remainingDecimal:'0.00',eligible:false},'w','source',binding).eligible,false);
+ assert.equal(reversalMoneyLabel('1234.56'),'R$ 1.234,56');
+});
+test('form sends explicit date, amount, reason; exhausted or malformed cannot dispatch',()=>{
+ const input={date:'2026-12-03',amountInput:'30,01',reason:' Return '};
+ const r=reversalFormRequest(snapshot,input);
+ assert.deepEqual(r,{target:{workspaceId:'w',sourceEventId:'source',expectedUpdatedAt:snapshot.expectedUpdatedAt},fields:{date:'2026-12-03',amountDecimal:'30.01',reason:'Return'}});
+ assert.equal(reversalFormRequest(snapshot,{...input,amountInput:'45'}).fields.amountDecimal,'45.00');
+ assert.equal(reversalFormRequest(snapshot,{...input,amountInput:'45.01'}).fields.amountDecimal,'45.01','Only API determines authorized limit');
+ for(const patch of [{date:''},{date:'2026-12-01'},{reason:''},{amountInput:''},{amountInput:'0'},{amountInput:'-0,01'},{amountInput:'1,001'},{amountInput:'1e3'},{amountInput:'1.000,01'}])assert.throws(()=>reversalFormRequest(snapshot,{...input,...patch}));
+ assert.throws(()=>reversalFormRequest({...snapshot,eligible:false,remainingDecimal:'0.00'},input));
+});
+const read=p=>readFileSync(new URL(p,import.meta.url),'utf8');
+test('QA-only reversal action routes to distinct canonical snapshot and durable client',()=>{
+ const prism=read('./PrismOperationalLaunches.tsx'),menu=read('../stage10/LaunchActionsQa.tsx'),launches=read('../launches/LaunchesStage09.tsx'),operational=read('../launches/OperationalLaunches.tsx'),client=read('./stage10-qa-benefit-reversal-client.ts'),dialog=read('./BenefitReversalQa.tsx');
+ assert.ok(prism.includes('qaWriteReady&&benefitReversalReady&&Boolean(benefitBinding)&&stage10BenefitReversalQaEnabled()'));
+ assert.ok(prism.includes('qaBenefitReversalIds={qaBenefitReversalIds}'));
+ assert.ok(prism.includes('pendingQaEditForUser(userId)||pendingQaCreateForUser(userId))return'));
+ assert.ok(prism.includes('submitStage10QaBenefitReversal(userId,target,fields)'));
+ assert.ok(operational.includes('onQaBenefitReversal={prismReadOnlyCallbacks?.onBenefitReversal}'));
+ assert.ok(launches.includes("row.accountKind==='benefit'&&qaBenefitReversalIds?.has(row.id)===true"));
+ assert.ok(menu.includes('canReverse&&onReverse?[['));
+ assert.ok(client.includes('validateReversalSnapshot(raw,workspaceId,sourceEventId,g.benefitBinding)'));
+ assert.ok(client.includes("cache:'no-store',signal"));
+ assert.ok(dialog.includes("const emptyDraft={date:'',amountInput:'',reason:''}"));
+ assert.ok(dialog.includes('dialog.showModal()'));
+ assert.ok(dialog.includes('snapshot.remainingDecimal'));
+ assert.ok(dialog.includes('disabled={!request||disabled}'));
+ assert.ok(dialog.includes('await onSave(request.target,request.fields)'));
+});

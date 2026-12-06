@@ -15,11 +15,11 @@ const querySchema=z.object({
 export function registerStage10EditReadback(
  app:FastifyInstance,path:string,kind:EditReadbackKind,enabled:()=>boolean,
 ){
- const roles:('ADMIN'|'MANAGER')[]=kind==='monetary'?['ADMIN']:['ADMIN','MANAGER'];
+ const roles:('ADMIN'|'MANAGER')[]=kind==='historical'?['ADMIN','MANAGER']:['ADMIN'];
  app.get(path,{preHandler:app.authorize(roles)},async(request,reply)=>{
   reply.header('Cache-Control','private, no-store');
   if(!enabled())return reply.code(403).send({error:'STAGE10_QA_WRITE_DISABLED'});
-  const params=paramsSchema.safeParse(request.params),query=querySchema.safeParse(request.query);
+  const params=paramsSchema.safeParse(request.params),query=(kind==='income'?querySchema.extend({workspaceId:z.string().min(1).max(128)}):querySchema).safeParse(request.query);
   if(!params.success||!query.success)return reply.code(400).send({error:'INVALID_EDIT_READBACK_QUERY'});
   let ctx;
   try{ctx=await resolveWorkspaceContext(request.user.sub,{allowLegacyBootstrap:false});}
@@ -28,11 +28,13 @@ export function registerStage10EditReadback(
     return reply.code(403).send({error:'WORKSPACE_ACCESS_REQUIRED'});
    throw error;
   }
-  if(ctx.membership.role!=='ADMIN'&&(kind==='monetary'||ctx.membership.role!=='MANAGER'))
+  if(ctx.membership.role!=='ADMIN'&&(kind!=='historical'||ctx.membership.role!=='MANAGER'))
    return reply.code(403).send({error:'WORKSPACE_EDIT_ROLE_REQUIRED'});
+  if(kind==='income'&&(!('workspaceId' in query.data)||query.data.workspaceId!==ctx.workspaceId))return reply.code(403).send({error:'WORKSPACE_CONTEXT_CHANGED'});
   const actorId=request.user.sub,workspaceId=ctx.workspaceId,ownerId=ctx.workspace.ownerId;
   const operationId=params.data.operationId;
   return prisma.$transaction(async tx=>{
+   if(kind==='income'&&!await tx.workspaceMember.findFirst({where:{workspaceId,userId:actorId,role:'ADMIN',status:'ACTIVE',isActive:true,workspace:{isActive:true,ownerId}},select:{id:true}}))return {status:'blocked',reason:'EDIT_PROOF_INCONSISTENT'};
    const receipt=await tx.cloudMutationReceipt.findUnique({
     where:{workspaceId_operationId:{workspaceId,operationId}},
     select:{workspaceId:true,operationId:true,requestHash:true,mutationType:true,revision:true,response:true,expiresAt:true},

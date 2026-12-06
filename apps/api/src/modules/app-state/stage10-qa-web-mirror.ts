@@ -11,7 +11,7 @@ type Tx = Prisma.TransactionClient;
  * NA MESMA transacao que criou FinancialEvent. Se nao for reconciliavel, rollback.
  */
 export async function mirrorNewMonetaryExpenseToLegacyQa(
-  tx: Tx, workspaceId: string, ownerId: string, eventId: string, enteredAmount: number,allowIncome=false,
+  tx: Tx, workspaceId: string, ownerId: string, eventId: string, enteredAmount: number,allowIncome=false,allowUnassignedPending=false,
 ) {
   const state = await tx.appState.findUnique({
     where: { workspaceId },
@@ -29,11 +29,12 @@ export async function mirrorNewMonetaryExpenseToLegacyQa(
     include: { account: true, category: true, paymentMethod: true, ledgerEntries: true },
   });
   const income=allowIncome&&event?.type==='income';
+  const unassignedPending=allowUnassignedPending&&event?.type==='expense'&&event.status==='planned'&&event.accountId===null&&event.account===null&&Number(event.signedAmount)<0&&event.ledgerEntries.length===0;
   if (!event || event.workspaceId !== workspaceId || event.userId !== ownerId
       || event.legacyTransactionId || (event.type !== 'expense'&&!income)
       || (income&&(event.status!=='paid'||enteredAmount<=0))
       || !['paid','planned','reconciled'].includes(event.status)
-      || !event.account || !['checking','savings','cash'].includes(event.account.type.toLowerCase())
+      || (!unassignedPending&&(!event.account || !['checking','savings','cash'].includes(event.account.type.toLowerCase())))
       || !event.paymentMethod
       || event.paymentMethod.type === 'credit'
       || event.paymentMethod.name.trim().toUpperCase().includes('VEROCARD')) {
@@ -55,7 +56,7 @@ export async function mirrorNewMonetaryExpenseToLegacyQa(
     situation:event.status === 'paid' ? (income?'RECEBIDO':'PAGO') : event.status === 'reconciled' ? 'CONCILIADO' : 'PENDENTE',
     amount:enteredAmount,
     ...(income?{incomeAmount:Math.abs(enteredAmount)}:{expenseAmount:Math.abs(enteredAmount)}),
-    financialAccountId:event.accountId,
+    financialAccountId:event.accountId, // Keep the key even when null: settlement writes the chosen account.
     category:event.category?.name || '',
     group:event.category?.group || '',
     paymentMethod:event.paymentMethod.name,
@@ -68,6 +69,7 @@ export async function mirrorNewMonetaryExpenseToLegacyQa(
   if (preview.summary.invalidCount !== 0) throw new Error('STAGE10_QA_MIRROR_INVALID_PREVIEW');
   const projection = preview.events.find(x=>x.legacyTransactionId===event.id);
   if (!projection
+    || projection.accountId !== event.accountId
     || projection.type !== event.type
     || projection.status !== event.status
     || projection.date.toISOString().slice(0,10)!==payload.date

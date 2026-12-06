@@ -1,0 +1,92 @@
+name: MEG Stage10 Web First candidate checks
+
+on:
+  push:
+    branches:
+      - stage10/web-first-edit-recovery-20261203
+
+permissions:
+  contents: read
+
+jobs:
+  candidate-contracts-and-builds:
+    if: github.repository == 'MarcosVilalva/MEG-Platform' && github.ref == 'refs/heads/stage10/web-first-edit-recovery-20261203' && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Guard isolated candidate scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'MarcosVilalva/MEG-Platform'
+          test "$GITHUB_REF" = 'refs/heads/stage10/web-first-edit-recovery-20261203'
+          test "$GITHUB_EVENT_NAME" = 'push'
+          for key in DATABASE_URL DIRECT_URL DATABASE_CONNECTION_URI SUPABASE_SERVICE_ROLE_KEY PGHOST PGDATABASE PGUSER PGPASSWORD; do
+            test -z "${!key:-}"
+          done
+          for dir in . apps/api apps/web packages/database; do
+            test ! -e "$dir/.env"
+            test ! -e "$dir/.env.local"
+            test ! -e "$dir/.env.test"
+            test ! -e "$dir/.env.test.local"
+          done
+          echo STAGE10_CANDIDATE_SCOPE=PASS
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Candidate Web contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --import tsx --test \
+            apps/web/src/meg-web-evolution/stage10/autocomplete-interaction.contract.test.mjs \
+            apps/web/src/meg-web-evolution/stage10/category-picker-search.contract.test.mjs \
+            apps/web/src/meg-web-evolution/stage10/brl-money-mask.canonical.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-credit-autocomplete.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-cross-tab-refresh.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-durable-edit-integration.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-edit-ack-policy.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-cross-domain-reservation.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-archive.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-income-edit.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-income-availability.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-monetary-sign.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-unassigned-pending.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-benefit-editor-wiring.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-benefit-form-wiring.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-benefit-history-wiring.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-credit-editor-wiring.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-credit-reversal-ui.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-benefit-reversal-ui.contract.test.mjs \
+            apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-reversal-draft-guidance.contract.test.mjs
+      - name: Generate Prisma types without database connection
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "${DATABASE_URL:-}"
+          npm run db:generate
+      - name: API security and financial characterization
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --workspace apps/api run test:cors
+          npm --workspace apps/api run test:security
+          npm --workspace apps/api run test:auth
+          node --import tsx --test apps/api/src/modules/finance/web-evolution-characterization.test.ts
+      - name: Compile API and Web
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --workspace apps/api run build
+          npm --workspace apps/web run build
+          git diff --check
+          echo STAGE10_CANDIDATE_CONTRACTS_BUILDS=PASS
+          echo STAGE10_IDENTITY_ACTIVATION_BROWSER_VISUAL=NOT_COVERED

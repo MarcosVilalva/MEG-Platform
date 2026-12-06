@@ -31,7 +31,9 @@ test('Ambos os editores QA desabilitam Salvar quando a operação requer confer�
  const ui=readFileSync(new URL('./PrismOperationalLaunches.tsx',import.meta.url),'utf8');
  assert.match(ui,/const \[qaEditBlocked,setQaEditBlocked\]=useState\(false\)/);
  assert.match(ui,/if\(stage10QaEditNeedsReadback\(error,requestIssued\)\)/);
- assert.ok(ui.includes('saveEnabled={!qaSaving&&!qaEditBlocked}'));
- assert.ok(ui.includes('saveEnabled={qaWriteReady&&!qaSaving&&!qaEditBlocked'));
+ assert.ok(ui.includes('saveEnabled={!qaSaving&&!qaEditBlocked&&!benefitMutationPending&&!pendingQaEditForUser(userId)&&!pendingQaCreateForUser(userId)}'));
+ assert.ok(ui.includes('saveEnabled={qaWriteReady&&!qaSaving&&!qaEditBlocked&&!benefitMutationPending&&!pendingQaEditForUser(userId)&&!pendingQaCreateForUser(userId)'));
+ assert.ok(ui.includes('if(!historicalWorkbenchReady||!editId||qaSavingRef.current||qaEditBlocked||pendingQaEditForUser(userId)||pendingQaCreateForUser(userId))'));
+ assert.ok(ui.includes('if(!qaWriteReady||!catalogs||!editId||qaSavingRef.current||qaEditBlocked||pendingQaBenefitEditForUser(userId)||pendingQaBenefitForUser(userId)||pendingQaEditForUser(userId)||pendingQaCreateForUser(userId))'));
  assert.ok(ui.includes('setNotice(STAGE10_QA_EDIT_READBACK_NOTICE)'));
 });

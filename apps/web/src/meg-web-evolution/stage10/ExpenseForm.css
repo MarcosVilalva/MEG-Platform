@@ -312,3 +312,27 @@
  .meg-t10-expense-title h2{font-size:clamp(2.1rem,2.65vw,2.7rem);letter-spacing:-.045em}
  .meg-t10-expense-footer button{min-height:60px}
 }
+
+/* Only the gated edit footer gains an archive action; creation stays unchanged. */
+.meg-t10-expense-footer.has-archive{grid-template-columns:repeat(3,minmax(0,1fr))}
+.meg-t10-expense-footer-archive{background:#451f32;color:#ffd9e0;border:1px solid #b96378}
+.meg-t10-expense-footer-archive:disabled{opacity:.55;cursor:not-allowed}
+@media(max-width:639px){.meg-t10-expense-footer.has-archive{grid-template-columns:repeat(2,minmax(0,1fr))}
+.meg-t10-expense-footer.has-archive .meg-t10-expense-footer-archive{grid-column:1/-1}}
+
+.meg-t10-expense-suggestions button[aria-selected="true"]{border-color:#21fff0;outline:2px solid #21fff0;outline-offset:-2px}
+
+/* Interaction-only history feedback; closed/approved layout is unchanged. */
+.meg-t10-expense-history-feedback{grid-template-columns:auto 1fr;align-items:center;gap:8px;padding:8px 10px;color:#d9fffa;font-size:.78rem;max-width:min(400px,calc(100% - 16px));}
+.meg-t10-history-spinner{width:13px;height:13px;box-sizing:border-box;border:2px solid #145e64;border-top-color:#51f5e0;border-radius:50%;}
+@media (prefers-reduced-motion: no-preference){.meg-t10-history-spinner{animation:meg-t10-history-spin .75s linear infinite}.meg-t10-expense-history-feedback{animation:meg-t10-history-appear .12s ease-out}}
+@keyframes meg-t10-history-spin{to{transform:rotate(360deg)}}
+@keyframes meg-t10-history-appear{from{opacity:0;transform:translateY(-2px)}to{opacity:1;transform:translateY(0)}}
+
+/* Search within the existing category dialog, preserving its Prism tokens. */
+.meg-t10-category-search-label{display:grid;gap:5px;color:#e7fffc;font-size:.82rem;min-width:0}
+.meg-t10-category-search-label input{width:100%;min-width:0;min-height:44px;box-sizing:border-box;padding:9px 12px;border:1px solid #207d8a;border-radius:10px;background:#001c25;color:#ecfffd}
+.meg-t10-category-search-label input:focus-visible{outline:2px solid #18e9d4;outline-offset:2px}
+.meg-t10-category-results{margin:0;color:#a6d9da;font-size:.78rem}
+.meg-t10-category-search-grid{overflow-y:auto;overscroll-behavior:contain;min-height:0}
+.meg-t10-category-search-grid button{overflow-wrap:anywhere}

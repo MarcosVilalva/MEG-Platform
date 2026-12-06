@@ -4,6 +4,8 @@
  * Persiste apenas identificadores e SHA-256 do payload, nunca descrições/dados.
  */
 import {readSession} from '../../app/auth-client';
+import {qaCreateReservationKey} from './stage10-qa-create-reservation-key';
+import {withQaCreationLocks,hasOtherQaReservation} from './stage10-qa-mutation-reservation';
 import {financeClient, type FinancialEventInput} from '../../app/finance-client';
 import {readSmartAuthorizedHistory} from '../launches/authorized-history';
 import {
@@ -26,9 +28,7 @@ export type QaDurableCreateRecord=PhoenixOperationIntent & {
 };
 export type QaLocalStorage=Pick<Storage,'getItem'|'setItem'|'removeItem'>;
 
-function storageKey(userId:string) {
-  return PROTOCOL+':'+encodeURIComponent(userId);
-}
+const storageKey=qaCreateReservationKey;
 function isRecord(value:unknown,userId:string):value is QaDurableCreateRecord {
   if(!value||typeof value!=='object'||Array.isArray(value))return false;
   const row=value as Record<string,unknown>;
@@ -186,8 +186,10 @@ export async function createStage10QaExpenseWithDurableReadback(
   try{storage=window.localStorage;}catch{
     return {phase:'blocked',reason:'QA_DURABLE_STORAGE_UNAVAILABLE'};
   }
-  return window.navigator.locks.request(PROTOCOL+':'+encodeURIComponent(userId),
-    {mode:'exclusive'},()=>createWithLock(payload,userId,storage,workspaceId));
+  return withQaCreationLocks(window.navigator.locks,userId,async()=>{
+    if(hasOtherQaReservation(storage,userId,'create'))return {phase:'blocked',reason:'QA_PREVIOUS_EDIT_UNCONFIRMED'};
+    return createWithLock(payload,userId,storage,workspaceId);
+  });
 }
 
 /** Utilizado só para alertar sobre tentativas não reconciliadas após reload. */
@@ -215,7 +217,7 @@ export async function recoverStage10QaCreateWithoutPayload(
   try{storage=window.localStorage;}catch{
     return {phase:'blocked',reason:'QA_DURABLE_STORAGE_UNAVAILABLE'};
   }
-  return window.navigator.locks.request(PROTOCOL+':'+encodeURIComponent(userId),
+  return window.navigator.locks.request(qaCreateReservationKey(userId),
     {mode:'exclusive'},async()=>{
       let intent:QaDurableCreateRecord|null;
       try{intent=readQaDurableCreateRecord(storage,userId);}

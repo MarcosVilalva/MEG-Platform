@@ -278,7 +278,7 @@ export const financeClient = {
   updateStage10QaMonetaryExpense: (id:string,data:{
     operationId:string;expectedUpdatedAt:string;expectedRevision:number;
     description:string;date:string;status:'planned'|'paid';amount:number;
-    accountId:string;categoryId:string;paymentMethodId:string;notes:string;
+    accountId:string|null;categoryId:string;paymentMethodId:string;notes:string;
   }) => authorizedRequest<{id:string;legacyTransactionId:string;updatedAt:string;revision:number;idempotentReplay:boolean}>(
     `/finance/events/${id}/stage10-qa-edit`,{
     method:'PATCH',body:JSON.stringify(data),

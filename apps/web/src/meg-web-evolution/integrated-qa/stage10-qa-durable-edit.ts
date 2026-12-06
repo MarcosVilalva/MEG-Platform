@@ -5,12 +5,13 @@
  * Recarregar a tela, por si só, não libera a identidade.
  */
 import {buildEditReadbackIdentity,editReadbackConfirmed,validEditReadback,type EditReadbackIdentity,type EditReadbackOptions} from './stage10-qa-edit-readback-contract';
-const PROTOCOL='meg-stage10-qa-edit-durable-v1';
+import {qaEditReservationKey,hasOtherQaReservation,QA_EDIT_RESERVATION_PROTOCOL} from './stage10-qa-mutation-reservation';
+const PROTOCOL=QA_EDIT_RESERVATION_PROTOCOL;
 type StoragePort=Pick<Storage,'getItem'|'setItem'|'removeItem'>;
 export type QaEditIntent={
  userId:string;eventId:string;operationId:string;payloadFingerprint:string;readback?:EditReadbackIdentity;
 };
-function key(userId:string){return PROTOCOL+':'+encodeURIComponent(userId);}
+function key(userId:string){return qaEditReservationKey(userId);}
 function valid(intent:QaEditIntent){
  return Boolean(intent.userId&&intent.eventId&&intent.operationId&&
   /^[a-f0-9]{64}$/.test(intent.payloadFingerprint)&&
@@ -60,6 +61,7 @@ export async function withQaDurableEdit<T>(
   throw new Error('QA_EDIT_DURABLE_LOCK_UNAVAILABLE');
  return window.navigator.locks.request(key(userId),{mode:'exclusive'},async()=>{
   if(!sessionMatches())throw new Error('QA_EDIT_SESSION_CHANGED');
+  if(hasOtherQaReservation(window.localStorage,userId,'edit'))throw new Error('QA_EDIT_PREVIOUS_CREATE_UNCONFIRMED');
   const bytes=new TextEncoder().encode(JSON.stringify(request));
   const digest=await globalThis.crypto.subtle.digest('SHA-256',bytes);
   const payloadFingerprint=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');

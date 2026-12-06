@@ -1,5 +1,5 @@
 /** Read-only proof of the exact committed edit. Never a writer or replay. */
-export type EditReadbackKind='monetary'|'historical';
+export type EditReadbackKind='monetary'|'historical'|'income';
 export type EditReadbackQuery={
  eventId:string;legacyTransactionId:string;requestHash:string;
  expectedRevision:number;expectedUpdatedAt:string;
@@ -16,6 +16,7 @@ function record(v:unknown):Record<string,unknown>{
 }
 const contracts={
  monetary:{mutationType:'STAGE10_QA_MONETARY_EDIT',field:'contract',value:'meg-stage10-qa-expense-edit-v1'},
+ income:{mutationType:'STAGE10_QA_INCOME_EDIT',field:'contract',value:'meg-stage10-qa-income-edit-v1'},
  historical:{mutationType:'STAGE10_HISTORICAL_TEXT_EDIT_TEST',field:'protocol',value:'stage10-historical-text-edit-v1'},
 } as const;
 export function verifyStage10EditReadback(input:{
@@ -36,7 +37,7 @@ export function verifyStage10EditReadback(input:{
   !Number.isFinite(Date.parse(response.updatedAt))||!event||
   event.id!==query.eventId||event.legacyTransactionId!==query.legacyTransactionId||
   event.workspaceId!==workspaceId||event.userId!==ownerId||event.archivedAt!==null||
-  event.type!=='expense'||event.updatedAt.toISOString()!==response.updatedAt)return blocked;
+  event.type!==(kind==='income'?'income':'expense')||event.updatedAt.toISOString()!==response.updatedAt)return blocked;
  const proofs=audits.filter(row=>{
   if(row.userId!==actorId||row.entity!=='FinancialEvent'||row.entityId!==query.eventId||
    row.action!=='FINANCIAL_EVENT_UPDATED')return false;

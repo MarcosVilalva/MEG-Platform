@@ -8,7 +8,7 @@ export type QaLaunchTarget={
  categoryId:string;category:string;accountId:string;account:string;
  accountKind:'monetary'|'benefit'|'unknown';paymentMethod:string;signedAmount:number;
 };
-type Action='edit'|'view'|'duplicate'|'history'|'settle'|'archive';
+type Action='edit'|'view'|'duplicate'|'history'|'settle'|'archive'|'reverse';
 function ActionGlyph({kind}:{kind:'edit'|'view'|'duplicate'|'history'|'settle'|'archive'|'batch'}){
  const paths={
   edit:<><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L9 17l-4 1 1-4Z"/></>,
@@ -23,8 +23,8 @@ function ActionGlyph({kind}:{kind:'edit'|'view'|'duplicate'|'history'|'settle'|'
 }
 export {ActionGlyph};
 
-export function LaunchRowQaActions({row,canEdit,onView,onEdit,onDuplicate,onNotice,readOnlyRealData=false}:{
- row:QaLaunchTarget;canEdit:boolean;onView:()=>void;onEdit:()=>void;
+export function LaunchRowQaActions({row,canEdit,canDuplicate=canEdit,canReverse=false,onReverse,onView,onEdit,onDuplicate,onNotice,readOnlyRealData=false}:{
+ row:QaLaunchTarget;canEdit:boolean;canDuplicate?:boolean;canReverse?:boolean;onReverse?:()=>void;onView:()=>void;onEdit:()=>void;
  onDuplicate:()=>void;onNotice:(message:string)=>void;readOnlyRealData?:boolean;
 }){
  const trigger=useRef<HTMLButtonElement|null>(null);
@@ -58,23 +58,26 @@ export function LaunchRowQaActions({row,canEdit,onView,onEdit,onDuplicate,onNoti
   if(position){close();return;}
   const rect=trigger.current?.getBoundingClientRect();
   if(!rect)return;
+  const menuHeight=canReverse&&onReverse?330:282;
   setPosition({left:Math.min(Math.max(8,rect.right-232),Math.max(8,window.innerWidth-240)),
-   top:rect.bottom+282>window.innerHeight?Math.max(8,rect.top-282):rect.bottom+6});
+   top:Math.max(8,Math.min(rect.bottom+menuHeight>window.innerHeight?rect.top-menuHeight:rect.bottom+6,window.innerHeight-menuHeight-8))});
  };
  const perform=(action:Action)=>{
-  close();
+  close();trigger.current?.focus({preventScroll:true});
   switch(action){
    case 'view':onView();break;
+   case 'reverse':if(canReverse&&onReverse)onReverse();break;
    case 'edit':canEdit?onEdit():onNotice('Este tipo de lançamento exige um editor próprio. Consulta preservada.');break;
-   case 'duplicate':canEdit?onDuplicate():onNotice('Duplicação indisponível para este domínio financeiro na QA.');break;
+   case 'duplicate':canDuplicate?onDuplicate():onNotice('Duplicação indisponível para este domínio financeiro na QA.');break;
    case 'history':onNotice('Histórico de auditoria requer leitura canônica. Nenhum histórico de alterações foi inventado nesta QA.');break;
    case 'settle':onNotice('Baixa financeira exige writer protegido e permanece bloqueada.');break;
    case 'archive':onNotice('Arquivamento exige autorização e writer protegido. Nenhum dado foi alterado.');break;
   }
  };
- const options:readonly [Action,'edit'|'view'|'duplicate'|'history'|'settle'|'archive',string][]=[
+ const options:readonly (readonly [Action,'edit'|'view'|'duplicate'|'history'|'settle'|'archive',string])[]=[
   ['edit','edit','Editar lançamento'],['view','view','Ver detalhes'],['duplicate','duplicate','Duplicar como rascunho'],
-  ['history','history','Histórico de alterações'],['settle','settle','Confirmar pagamento'],['archive','archive','Arquivar lançamento']
+  ['history','history','Histórico de alterações'],['settle','settle','Confirmar pagamento'],['archive','archive','Arquivar lançamento'],
+  ...(canReverse&&onReverse?[['reverse','history','Estornar consumo'] as const]:[])
  ];
  return <span className="meg-t10-qa-row-actions" data-testid={'qa-actions-'+row.id}>
   <button ref={trigger} type="button" className="meg-t10-qa-action meg-t10-qa-dropdown"
@@ -93,12 +96,12 @@ export function LaunchRowQaActions({row,canEdit,onView,onEdit,onDuplicate,onNoti
    aria-label={'Ações de '+row.description} style={{top:position.top,left:position.left}}>
    <p>{row.description}</p>
    {options.map(([action,glyph,label])=><button key={action} type="button" role="menuitem"
-    disabled={readOnlyRealData && (action!=='view' && action!=='edit' || (action==='edit' && !canEdit))}
+    disabled={readOnlyRealData && (action!=='view' && action!=='edit' && action!=='reverse' || (action==='edit' && !canEdit) || (action==='reverse' && (!canReverse||!onReverse)))}
     onClick={()=>perform(action)}>
     <ActionGlyph kind={glyph}/><span>{label}</span>
-    {(action==='settle'||action==='archive'||action==='history'||(!canEdit&&(action==='edit'||action==='duplicate')))&&<small>Protegido</small>}
+    {(action==='settle'||action==='archive'||action==='history'||(!canEdit&&action==='edit')||(!canDuplicate&&action==='duplicate'))&&<small>Protegido</small>}
    </button>)}
-   <small className="meg-t10-qa-menu-foot">{readOnlyRealData?'Dados reais em leitura: operações financeiras bloqueadas.':'Simulação QA, nenhuma gravação financeira.'}</small>
+   <small className="meg-t10-qa-menu-foot">{readOnlyRealData?(canReverse&&onReverse?'Estorno protegido por autorização da API.':'Dados reais em leitura: demais operações financeiras bloqueadas.'):'Simulação QA, nenhuma gravação financeira.'}</small>
   </div>,document.body)}
  </span>;
 }

@@ -1,6 +1,9 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {DataGrid} from '../datagrid/DataGrid';
+import type {CardHistoryRow} from './qa-card-history-contract';
+import type {CardEditSelection} from '../integrated-qa/stage10-qa-credit-editor-contract';
+import {displayMoney} from './authorized-history';
 import {applyFilters} from '../datagrid/core';
 import type {DataGridColumn,DataGridFilterState} from '../datagrid/types';
 import type {HomeFinancialData} from '../home/HomeDashboard';
@@ -26,7 +29,7 @@ import './launches-stage09.css';
  * quando os filtros deixam de representar o conjunto canônico do mês.
  */
 type Props={
- data:HomeFinancialData;onNew:()=>void;onHome:()=>void;
+ data:HomeFinancialData;cardHistory?:CardHistoryRow[]|null;onNew:()=>void;onHome:()=>void;
  mode?:'preview'|'live';periodMonth?:string;userId?:string;
  exportUserName?:string;onRefresh?:()=>void;onPeriodChange?:(month:string)=>void;
  periodSelection?:LaunchPeriod;onPeriodSelectionChange?:(period:LaunchPeriod)=>void;
@@ -39,6 +42,12 @@ type Props={
  /** Real-data mode permits viewing the approved editor, never mutations or batch editing. */
  readOnlyRealData?:boolean;
  onQaEdit?:(row:QaLaunchTarget)=>void;
+ onQaCardEdit?:(selection:CardEditSelection)=>void;
+ onQaBenefitEdit?:(row:QaLaunchTarget)=>void;
+ qaBenefitEditIds?:ReadonlySet<string>;
+ qaBenefitReversalIds?:ReadonlySet<string>;
+ onQaBenefitReversal?:(row:QaLaunchTarget)=>void;
+ qaIncomeEditIds?:ReadonlySet<string>;
  onQaDuplicate?:(row:QaLaunchTarget)=>void;
  onQaNotice?:(message:string)=>void;
  qaBatchCatalogs?:ExpenseCatalogs;
@@ -52,6 +61,8 @@ type Row=Record<string,unknown>&{
  weekday:string;launchType:string;expenseClass:string;group:string;
  situation:string;modality:string;historicalNotes:string;
  accountKind:'monetary'|'benefit'|'unknown';
+ qaUnassignedPending?:boolean;
+ cardInstallment?:CardHistoryRow;
 };
 type HistoryLabels={
  weekday?:string;launchType?:string;expenseClass?:string;
@@ -64,13 +75,13 @@ const shortStatus:Record<string,string>={paid:'Pago',planned:'Planejado',confirm
 const palette=['#feb83e','#8194aa','#2f97e8','#b74aca','#f4d653','#23c9af','#807ab4','#35b982'];
 function currency(value:number|null|undefined){return typeof value==='number'&&Number.isFinite(value)?fmt.format(value):'—'}
 function readable(unknownValue:unknown){return typeof unknownValue==='string'&&unknownValue.trim()?unknownValue:'Não informado'}
-function sourceRows(source:HomeFinancialData):Row[]{
+function sourceRows(source:HomeFinancialData,cardHistory:CardHistoryRow[]|null):Row[]{
  const categories=new Map(source.categories.map(entry=>[entry.id,entry.name]));
  const accounts=new Map(source.accounts.map(entry=>[entry.id,entry.name]));
  const accountKinds=new Map(source.accounts.map(entry=>[entry.id,entry.type]));
- return source.transactions.map(item=>{
+ const events:Row[]=source.transactions.map(item=>{
   const original=item as typeof item & {
-   notes?:string;legacyCategoryName?:string;paymentMethod?:{name?:string};
+   notes?:string;legacyCategoryName?:string;paymentMethod?:{name?:string};qaUnassignedPending?:boolean;
    paymentMethodName?:string;sourceDetails?:{paymentMethod?:string};
    competence?:string;sourceLabels?:HistoryLabels;
    sourcePayload?:Record<string,unknown>|null;
@@ -84,7 +95,7 @@ function sourceRows(source:HomeFinancialData):Row[]{
   return {
    id:item.id,date:item.date.slice(0,10),description:item.description,
     accountKind:(accountKinds.get(item.accountId||'')==='benefit'?'benefit':accountKinds.get(item.accountId||'')==='checking'?'monetary':'unknown') as Row['accountKind'],
-   category,categoryOrigin,
+   category,categoryOrigin,qaUnassignedPending:original.qaUnassignedPending===true,
    account:accounts.get(item.accountId||'')||'Sem conta',
    paymentMethod:readable(original.paymentMethod?.name||original.paymentMethodName||original.sourceDetails?.paymentMethod),
    status:item.status,type:item.type,signedAmount:item.signedAmount,
@@ -100,7 +111,19 @@ function sourceRows(source:HomeFinancialData):Row[]{
    modality:original.sourceLabels?.modality||'',
    historicalNotes:original.sourceLabels?.observations||''
   };
- }).sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
+ });
+ // Presentation only: card rows have separate identity and never become FinancialEvents.
+ const cards:Row[]=(cardHistory??[]).map(row=>({
+  id:row.id,date:row.dueDate,description:row.description+' ('+row.installmentNo+'/'+row.installmentQty+')',
+  category:row.categoryName||'Sem categoria',categoryOrigin:row.categoryName?'canonical':'unclassified',
+  account:row.cardName,accountId:'card:'+row.cardId,accountKind:'unknown',
+  paymentMethod:'Cartão de crédito',type:'expense',typeLabel:'Parcela de cartão',
+  status:row.displayStatus,statusLabel:({pending:'Pendente',partial:'Parcial',paid:'Pago'})[row.displayStatus],
+  signedAmount:displayMoney(row.signedAmountDecimal),notes:row.notes,categoryId:row.categoryId||'',
+  competence:row.competence,weekday:'',launchType:'',expenseClass:'',group:'',situation:'',modality:'Crédito',historicalNotes:'',
+  cardInstallment:row,
+ }));
+ return [...events,...cards].sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
 }
 function DemoBreakdown({rows,mode}:{rows:Row[];mode:'preview'|'live'}){
  // Contagem de itens de despesa, não cálculo de gasto nem saldo.
@@ -155,6 +178,12 @@ function LaunchDetailModal({row,onClose}:{row:Row;onClose:()=>void}){
   ['Data',dateFmt(row.date)],['Competência',/^\d{4}-\d{2}$/.test(row.competence)?row.competence.slice(5,7)+'/'+row.competence.slice(0,4):readable(row.competence)],
   ['Tipo',row.typeLabel],['Status',row.statusLabel],['Categoria',row.category],
   ['Conta / Cartão',row.account],['Forma de pagamento',row.paymentMethod],
+  ...(row.cardInstallment?[
+   ['Data da compra',dateFmt(row.cardInstallment.purchaseDate)],
+   ['Mês de fechamento da fatura',row.cardInstallment.statementMonth],
+   ['Parcela',row.cardInstallment.installmentNo+'/'+row.cardInstallment.installmentQty],
+   ['Saldo da parcela',currency(displayMoney(row.cardInstallment.remainingDecimal))],
+  ] as [string,string][]:[]),
  ];
  const original=([
   ['Tipo de lançamento original',row.launchType],['Classificação original',row.expenseClass],
@@ -189,8 +218,8 @@ function toQaTarget(row:Row):QaLaunchTarget{return {id:row.id,description:row.de
  type:row.type,status:row.status,categoryId:row.categoryId,category:row.category,
  accountId:row.accountId,account:row.account,accountKind:row.accountKind,
  paymentMethod:row.paymentMethod,signedAmount:row.signedAmount};}
-export function LaunchesStage09({data,onNew,onHome,mode='preview',periodMonth='2026-10',userId,exportUserName,onRefresh,onPeriodChange,periodSelection,onPeriodSelectionChange,rememberedFilters,globalSearch,onRememberFilters,onFilteredSummary,
- qaActions=false,readOnlyRealData=false,onQaEdit,onQaDuplicate,onQaNotice,qaBatchCatalogs}:Props){
+export function LaunchesStage09({data,cardHistory=null,onNew,onHome,mode='preview',periodMonth='2026-10',userId,exportUserName,onRefresh,onPeriodChange,periodSelection,onPeriodSelectionChange,rememberedFilters,globalSearch,onRememberFilters,onFilteredSummary,
+ qaActions=false,readOnlyRealData=false,onQaEdit,onQaCardEdit,onQaBenefitEdit,qaBenefitEditIds,qaBenefitReversalIds,onQaBenefitReversal,qaIncomeEditIds,onQaDuplicate,onQaNotice,qaBatchCatalogs}:Props){
  const startOfMonth=periodMonth+'-01';
  const endOfMonth=new Date(Date.UTC(Number(periodMonth.slice(0,4)),Number(periodMonth.slice(5,7)),0)).toISOString().slice(0,10);
  const period=periodSelection??periodForMonth(periodMonth);
@@ -331,7 +360,8 @@ export function LaunchesStage09({data,onNew,onHome,mode='preview',periodMonth='2
   window.requestAnimationFrame(()=>detailsPanelRef.current?.scrollIntoView({block:'nearest',behavior:'smooth'}));
  },[mode]);
  const [showNotes,setShowNotes]=useState(false);
- const allRows=useMemo(()=>sourceRows(data),[data]);
+ const allRows=useMemo(()=>sourceRows(data,cardHistory),[data,cardHistory]);
+ const cardFilterOptions=useMemo(()=>Array.from(new Map((cardHistory??[]).map(row=>['card:'+row.cardId,row.cardName]))),[cardHistory]);
  const [qaSelectedKeys,setQaSelectedKeys]=useState<string[]>([]);
  const [qaBatchOpen,setQaBatchOpen]=useState(false);
  const onQaSelection=useCallback(({selectedKeys}:{selectedKeys:string[];filteredKeys:string[]})=>{
@@ -339,7 +369,7 @@ export function LaunchesStage09({data,onNew,onHome,mode='preview',periodMonth='2
  },[]);
  const qaSelectedRows=useMemo(()=>{
   const chosen=new Set(qaSelectedKeys);
-  return allRows.filter(row=>chosen.has(row.id)).map(toQaTarget);
+  return allRows.filter(row=>chosen.has(row.id)&&!row.cardInstallment).map(toQaTarget);
  },[qaSelectedKeys,allRows]);
  const qaCategories=useMemo(()=>Array.from(new Map(allRows.filter(row=>row.categoryId).map(row=>[row.categoryId,{id:row.categoryId,name:row.category}])).values()),[allRows]);
  const paymentMethodOptions=useMemo(()=>[...new Set(
@@ -371,8 +401,12 @@ export function LaunchesStage09({data,onNew,onHome,mode='preview',periodMonth='2
  return [
   ...(mode==='live'?[{key:'id',label:'Ações',type:'text',width:qaActions?78:82,minWidth:qaActions?72:72,sortable:false,filterable:false,
     render:(_value:unknown,row:Row)=>qaActions
-     ? <LaunchRowQaActions row={toQaTarget(row)} readOnlyRealData={readOnlyRealData} canEdit={row.type==='expense'&&row.accountKind==='monetary'&&Boolean(onQaEdit)}
-        onView={()=>openDetails(row.id)} onEdit={()=>onQaEdit?.(toQaTarget(row))}
+     ? <LaunchRowQaActions row={toQaTarget(row)} readOnlyRealData={readOnlyRealData} canEdit={row.cardInstallment?Boolean(onQaCardEdit):(row.type==='income'&&Boolean(onQaEdit)&&qaIncomeEditIds?.has(row.id)===true||row.type==='expense'&&((row.accountKind==='monetary'||row.qaUnassignedPending===true)?Boolean(onQaEdit):row.accountKind==='benefit'&&Boolean(onQaBenefitEdit)&&qaBenefitEditIds?.has(row.id)===true))}
+        canReverse={!row.cardInstallment&&row.accountKind==='benefit'&&qaBenefitReversalIds?.has(row.id)===true&&Boolean(onQaBenefitReversal)} onReverse={()=>onQaBenefitReversal?.(toQaTarget(row))}
+        canDuplicate={!row.cardInstallment&&row.type==='expense'&&row.accountKind==='monetary'&&Boolean(onQaDuplicate)}
+        onView={()=>openDetails(row.id)} onEdit={()=>row.cardInstallment
+         ?onQaCardEdit?.({purchaseId:row.cardInstallment.purchaseId,installmentId:row.cardInstallment.installmentId})
+         :row.accountKind==='benefit'?onQaBenefitEdit?.(toQaTarget(row)):onQaEdit?.(toQaTarget(row))}
         onDuplicate={()=>onQaDuplicate?.(toQaTarget(row))} onNotice={message=>onQaNotice?.(message)}/>
      : <button className="meg-l09-row-menu meg-l09-row-view" type="button" title="Ver detalhes do lançamento" aria-label={'Ver detalhes de '+row.description} data-tooltip="Ver detalhes" onClick={()=>openDetails(row.id)}><LaunchIcon name="details3d" width={22} height={22}/></button>} as DataGridColumn<Row>]:[]),
   {key:'date',label:'Data',type:'date',width:128,minWidth:100,sortable:true,filterable:true,render:(value)=>dateFmt(String(value))},
@@ -398,7 +432,7 @@ export function LaunchesStage09({data,onNew,onHome,mode='preview',periodMonth='2
   ...(mode==='preview'?[{key:'id',label:'Ações',type:'text',width:84,minWidth:72,sortable:false,filterable:false,
    render:(_value:unknown,row:Row)=><button className="meg-l09-row-menu" type="button" title="Ver lançamento" aria-label={'Detalhes de '+row.description} onClick={()=>openDetails(row.id)}>•••</button>} as DataGridColumn<Row>]:[]),
   ...(mode==='live'?extraColumns:[]),
- ];},[openDetails,mode,qaActions,readOnlyRealData,onQaEdit,onQaDuplicate,onQaNotice]);
+ ];},[openDetails,mode,qaActions,readOnlyRealData,onQaEdit,onQaCardEdit,onQaBenefitEdit,qaBenefitEditIds,qaBenefitReversalIds,onQaBenefitReversal,qaIncomeEditIds,onQaDuplicate,onQaNotice]);
  const onGridFilter=useCallback(({filters}:{filters:DataGridFilterState})=>setAdvanced(filters),[]);
  // Os filtros do formulário e os do DataGrid pertencem à mesma consulta:
  // "Limpar tudo" precisa zerar os dois, inclusive o favorito selecionado.
@@ -419,7 +453,7 @@ export function LaunchesStage09({data,onNew,onHome,mode='preview',periodMonth='2
  const filterKey=JSON.stringify({criteria:canonicalCriteria,grid:advanced});
  useEffect(()=>{
   setFilteredSummary(null);
-  if(mode!=='live'||!filtered||!onFilteredSummary||invalidIntersection)return;
+  if(mode!=='live'||!filtered||!onFilteredSummary||invalidIntersection||account.startsWith('card:'))return;
   const controller=new AbortController();
   const timeout=setTimeout(()=>{
    void onFilteredSummary(canonicalCriteria,advanced,controller.signal)
@@ -427,8 +461,8 @@ export function LaunchesStage09({data,onNew,onHome,mode='preview',periodMonth='2
     .catch(()=>{if(!controller.signal.aborted)setFilteredSummary(null);});
   },350);
   return ()=>{clearTimeout(timeout);controller.abort()};
- },[filterKey,filtered,onFilteredSummary,mode,invalidIntersection]);
- const summary=filtered
+ },[filterKey,filtered,onFilteredSummary,mode,invalidIntersection,account]);
+ const summary=account.startsWith('card:')?null:filtered
   ? (filteredSummary?.key===filterKey&&filteredSummary.value.kind==='complete'?filteredSummary.value:null)
   : data.summary?.month===periodMonth?data.summary:null;
  const blank=summary===null;
@@ -443,7 +477,7 @@ export function LaunchesStage09({data,onNew,onHome,mode='preview',periodMonth='2
    <span className="meg-l09-stat-icon" aria-hidden="true"><LaunchIcon name={(mode==='live'
     ? ({income:'entry3d',expense:'exit3d',balance:'wallet3d',total:'projection3d'} as Record<string,LaunchIconName>)[s.variant]||'projection3d'
     : ({income:'trendUp',expense:'trendDown',balance:'wallet',total:'chart'} as Record<string,LaunchIconName>)[s.variant]||'chart')} width={25} height={25}/></span>
-   <div><h2>{s.name}</h2><strong>{blank?'—':currency(s.value)}</strong><small>{blank?'Aguardando total da autoridade financeira':s.tag}</small></div>
+   <div><h2>{s.name}</h2><strong>{blank?'—':currency(s.value)}</strong><small>{blank?'Aguardando total da autoridade financeira':(cardHistory!==null?'Eventos financeiros da API':s.tag)}</small></div>
   </section>)}</div>
  );
  return <section className={'meg-l09'+(mode==='live'?' is-operational':'')+(gridFocus&&mode==='live'?' is-grid-focus':'')+(headerCompact&&mode==='live'&&!gridFocus?' is-header-compact':'')} aria-label="Lançamentos financeiros" data-icon-pack="phosphor">
@@ -464,6 +498,7 @@ export function LaunchesStage09({data,onNew,onHome,mode='preview',periodMonth='2
        <summary><span className="meg-l09-verification-icon" aria-hidden="true">✓</span>Histórico verificado <span className="meg-l09-verification-hint">Detalhes da consulta</span></summary>
        <p>{readOnlyRealData?'O escopo foi consultado por rotas autenticadas. Todo o historico considera somente registros ativos, sem arquivados. Nenhuma lista parcial e apresentada como completa.':'Histórico autenticado e verificado integralmente.'} Use o ícone de visualização na primeira coluna para consultar os rótulos originais. Os indicadores vêm da API canônica, inclusive sob filtros personalizados quando o backend confirmar suporte. Se a agregação não for segura, ficam indisponíveis. Nenhum lançamento é alterado.</p>
       </details>
+      {cardHistory!==null&&<p role="note">A grade inclui parcelas de cartão por vencimento. Os indicadores consideram apenas eventos financeiros da API, sem somar as parcelas normalizadas novamente. Pagamentos de fatura são registrados separadamente.</p>}
       {onRefresh&&<button type="button" className="meg-l09-refresh" onClick={onRefresh}>Atualizar consulta</button>}
      </div>
    : <p className="meg-l09-preview-warning" role="note">Prévia visual com dados de demonstração já existentes na Home. Não consulta, altera ou grava dados financeiros. Os totais canônicos são ocultados quando filtros personalizados são usados.</p>}
@@ -522,7 +557,7 @@ export function LaunchesStage09({data,onNew,onHome,mode='preview',periodMonth='2
       <label className="meg-l09-search"><LaunchIcon name="search" width={20} height={20}/><span className="sr-only">Buscar lançamentos</span><input value={search} onChange={event=>setSearch(event.target.value)} placeholder="Buscar lançamentos..."/></label>
       <label><span className="sr-only">Tipo</span><select value={kind} onChange={event=>setKind(event.target.value)}><option value="all">Todos os tipos</option>{['income','expense','transfer','investment','redemption','adjustment'].map(k=><option key={k} value={k}>{shortType[k]}</option>)}</select></label>
       <label><span className="sr-only">Categoria</span><select value={category} onChange={event=>setCategory(event.target.value)}><option value="all">Todas as categorias</option>{data.categories.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}{legacyCategoryOptions.length>0&&<optgroup label="Categorias do histórico">{legacyCategoryOptions.map(name=><option key={'legacy:'+name} value={'legacy:'+name}>{name}</option>)}</optgroup>}</select></label>
-      <label><span className="sr-only">Conta ou cartão</span><select value={account} onChange={event=>setAccount(event.target.value)}><option value="all">Todas as contas</option>{data.accounts.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
+      <label><span className="sr-only">Conta ou cartão</span><select value={account} onChange={event=>setAccount(event.target.value)}><option value="all">Todas as contas</option>{data.accounts.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}{cardFilterOptions.length>0&&<optgroup label="Cartões">{cardFilterOptions.map(([id,name])=><option key={id} value={id}>{name}</option>)}</optgroup>}</select></label>
       {mode==='live'&&<label className="meg-l09-payment-select"><span className="sr-only">Forma de pagamento</span><select value={paymentMethod} onChange={event=>setPaymentMethod(event.target.value)}><option value="all">Todas as formas de pagamento</option>{paymentMethodOptions.map(name=><option key={name} value={name}>{name}</option>)}</select></label>}
       <fieldset className="meg-l09-date-range"><legend className="sr-only">Intervalo de datas</legend><LaunchIcon name="calendar" width={16} height={16}/><input lang="pt-BR" type="date" min={readOnlyRealData?scopeStart||undefined:undefined} max={readOnlyRealData?scopeEnd||undefined:undefined} value={start} onChange={event=>setStart(event.target.value)} aria-label="Data inicial"/><span aria-hidden="true">–</span><input lang="pt-BR" type="date" min={start||scopeStart||undefined} max={readOnlyRealData?scopeEnd||undefined:undefined} value={end} onChange={event=>setEnd(event.target.value)} aria-label="Data final"/></fieldset>
     </form>
@@ -614,7 +649,7 @@ export function LaunchesStage09({data,onNew,onHome,mode='preview',periodMonth='2
       rowKey="id" persistenceKey={mode==='live'?'stage09-launches-live-v2-'+(userId||'user'):'stage09-launches-demo-only'} ariaLabel="Lançamentos do período"
       footerAggregates={false} filterButtonLabel={mode==='live'?'Filtros da grade':undefined} onFilterChange={onGridFilter} onClearAllFilters={mode==='live'?clearAllLaunchFilters:undefined}
       applySavedFilters={mode==='live'?applyGridPreset:undefined} exportUserName={mode==='live'?exportUserName:undefined}
-      exportPeriod={mode==='live'?'Historico autorizado: '+periodLabel(period):'Demonstração visual'} />
+      exportPeriod={mode==='live'?'Historico autorizado: '+periodLabel(period)+(cardHistory!==null?' (parcelas e eventos financeiros, valores nao somaveis)':''):'Demonstração visual'} />
     </section>
     <div className="meg-l09-grid-summary">{shownRows.length.toLocaleString('pt-BR')} de {allRows.length.toLocaleString('pt-BR')} registros {mode==='live'?'do periodo autorizado':'da amostra de demonstração'}. Ordem cronológica, sem agrupamento por categoria.</div>
    </div>

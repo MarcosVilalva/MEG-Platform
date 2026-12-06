@@ -1,5 +1,7 @@
 import { Prisma, prisma } from '@meg/database';
 import {cardPurchaseInstallmentRows} from './purchase-cycle-canonical';
+import {cardCreateAuditMatches} from './stage10-qa-credit-operation';
+import {isNormalizedPrimary} from '../app-state/normalization-migration';
 import { isConsumedOperationIdentity, mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
 import { recordFinancialAudit } from '../finance/audit';
 import { buildCanonicalCardStatement, cardInstallmentRemaining, legacyCardStatementEffect } from '../finance/card-statement-canonical';
@@ -57,8 +59,8 @@ export function legacyState(value: unknown) {
   };
 }
 
-export async function sharedCardContext(userId: string) {
-  const context = await resolveWorkspaceContext(userId);
+export async function sharedCardContext(userId: string, options: {allowLegacyBootstrap?:boolean}={}) {
+  const context = await resolveWorkspaceContext(userId,options);
   const saved = await prisma.appState.findUnique({ where: { workspaceId: context.workspaceId }, select: { state: true } });
   return {
     workspaceId: context.workspaceId,
@@ -245,21 +247,23 @@ export async function listCards(userId: string, month: string) {
     const legacyPurchases = legacyPurchasesForCard(card, shared.legacy);
     const legacyOpen = legacyPurchases.filter((item) => item.legacyOpen);
     const officialOpen = entries
-      .reduce((sum, entry) => sum + cardInstallmentRemaining(entry), 0);
+      .reduce((sum, entry) => sum + Math.round(cardInstallmentRemaining(entry)*100), 0);
     const officialStatementOpen = entries
       .filter((entry) => entry.statementMonth === month)
-      .reduce((sum, entry) => sum + cardInstallmentRemaining(entry), 0);
-    const legacyOpenEffect = legacyOpen.reduce((sum, item) => sum + Number(item.totalAmount || 0), 0);
-    const usedLimit = Math.max(0, officialOpen + legacyOpenEffect);
+      .reduce((sum, entry) => sum + Math.round(cardInstallmentRemaining(entry)*100), 0);
+    const legacyOpenEffect = legacyOpen.reduce((sum, item) => sum + Math.round(Number(item.totalAmount || 0)*100), 0);
+    const usedLimitCents = Math.max(0, officialOpen + legacyOpenEffect);
+    const creditLimitCents = Math.round(Number(card.creditLimit)*100);
+    const usedLimit = usedLimitCents/100;
     const periodLegacy = legacyPurchases.filter((item) => item.statementDate.startsWith(month));
 
     return {
       ...card,
       purchases: [...card.purchases, ...periodLegacy].sort((a, b) => String(b.purchaseDate).localeCompare(String(a.purchaseDate))),
       usedLimit,
-      availableLimit: Math.min(Number(card.creditLimit), Number(card.creditLimit) - usedLimit),
+      availableLimit: Math.min(creditLimitCents,creditLimitCents-usedLimitCents)/100,
       statementAmount: statement.netAmount,
-      payableStatementAmount: Math.max(0, officialStatementOpen),
+      payableStatementAmount: Math.max(0, officialStatementOpen)/100,
       statementCreditBalance: statement.creditBalance,
       statement,
     };
@@ -325,23 +329,45 @@ export async function createCardPurchaseProtected(userId: string, input: {
   cardId: string;
   categoryId?: string | null;
   description: string;
+  notes?: string;
   totalAmount: number;
   purchaseDate: string;
   installments: number;
   operationId?: string;
   allowDuplicate?: boolean;
   allowOverLimit?: boolean;
-}) {
-  const shared = await sharedCardContext(userId);
+}, qaContext?:{expectedWorkspaceId:string}) {
+  const shared = await sharedCardContext(userId,qaContext?{allowLegacyBootstrap:false}:{});
+  if(qaContext&&(!input.operationId||shared.workspaceId!==qaContext.expectedWorkspaceId))throw new CardDomainError('QA_CARD_CONTEXT_MISMATCH');
   const requestHash = input.operationId ? mutationRequestHash({ ...input, operationId: undefined, allowDuplicate: undefined }) : null;
 
   return serializableFinancialTransaction(async (tx) => {
+    if(qaContext){
+      const membership=await tx.workspaceMember.findFirst({
+        where:{workspaceId:shared.workspaceId,userId,isActive:true,status:'ACTIVE',role:'ADMIN',
+          workspace:{isActive:true,ownerId:shared.ownerId}},
+        select:{id:true},
+      });
+      const state=await tx.appState.findUnique({where:{workspaceId:shared.workspaceId},select:{state:true}});
+      if(!membership||!state||!isNormalizedPrimary(state.state))throw new CardDomainError('QA_CARD_CONTEXT_MISMATCH');
+      const category=await tx.category.findFirst({
+        where:{id:input.categoryId??'',isActive:true,type:'expense',OR:[{userId:shared.ownerId},{userId:null}]},
+        select:{id:true},
+      });
+      if(!category)throw new CardDomainError('INVALID_CATEGORY');
+    }
     if (input.operationId && requestHash) {
       const previous = await tx.cloudMutationReceipt.findUnique({
         where: { workspaceId_operationId: { workspaceId: shared.workspaceId, operationId: input.operationId } },
       });
       if (previous) {
         if (previous.requestHash !== requestHash) throw new CardDomainError('OPERATION_ID_REUSED');
+        if(qaContext){
+          const response=previous.response as {id?:unknown}|null;
+          if(previous.mutationType!=='CARD_PURCHASE_CREATE'||typeof response?.id!=='string'
+            ||!await cardCreateAuditMatches(tx,userId,shared.workspaceId,input.operationId,response.id))
+            throw new CardDomainError('OPERATION_ID_REUSED');
+        }
         return replayCardMutationResponse(previous.response);
       }
       if (await isConsumedOperationIdentity(tx, shared.workspaceId, input.operationId)) {
@@ -396,6 +422,7 @@ export async function createCardPurchaseProtected(userId: string, input: {
         cardId: card.id,
         categoryId: input.categoryId,
         description: input.description.trim(),
+        ...(input.notes!==undefined?{notes:input.notes.trim()||null}:{}),
         totalAmount: input.totalAmount,
         purchaseDate,
         installments: input.installments,

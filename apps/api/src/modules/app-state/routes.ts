@@ -1,3 +1,8 @@
+import {stage10QaCreditReversalEnabled} from '../cards/stage10-qa-credit-reversal';
+import {stage10QaBenefitReversalEnabled} from '../finance/stage10-qa-benefit-reversal';
+import {stage10QaArchiveEnabled} from '../finance/stage10-qa-archive-gate';
+import {stage10QaBenefitEnabled} from '../finance/stage10-qa-benefit-create';
+import {stage10QaBenefitCatalog} from '../finance/stage10-qa-benefit-catalog';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -22,6 +27,7 @@ import { normalizationWriteConflictCode, normalizationWriteConflictPayload } fro
 import { LegacyRestoreError, previewLegacyRestore, restoreLegacyFinancialEventQa, stage10RestoreQaEnabled } from './legacy-restore';
 import { stage10QaWebWriteEnabled, stage10QaIncomeEnabled, MEG_STAGE10_QA_WRITE_PROTOCOL } from './stage10-qa-write-gate';
 import {stage10QaIncomeCatalog} from '../finance/stage10-qa-income-catalog';
+import {stage10QaCreditPreviewEnabled} from '../cards/stage10-qa-credit-preview';
 import { stage10QaPatchPropertiesAtomically } from './stage10-qa-properties-atomic';
 
 const legacyRestoreSchema = z.object({
@@ -136,11 +142,28 @@ export async function appStateRoutes(app: FastifyInstance) {
       if(!(await assertWriteAccess(context.workspaceId,reply)))return;
       const state=await prisma.appState.findUnique({where:{workspaceId:context.workspaceId},select:{state:true,revision:true}});
       const income=stage10QaIncomeEnabled()?await stage10QaIncomeCatalog(prisma,context.workspace.ownerId):null;
+      const benefitReadbackReady=stage10QaBenefitEnabled()&&Boolean(state&&isNormalizedPrimary(state.state)&&context.membership.role==='ADMIN');
+      const benefit=benefitReadbackReady?await stage10QaBenefitCatalog(prisma,context.workspace.ownerId):null;
       return {
         protocol:MEG_STAGE10_QA_WRITE_PROTOCOL,
         workspaceId:context.workspaceId,
         incomeSupported:Boolean(state&&isNormalizedPrimary(state.state)&&income?.ready&&context.membership.role==='ADMIN'),
         incomePaymentMethodIds:income?.ready?income.ids:[],
+        archiveSupported:Boolean(stage10QaArchiveEnabled()&&state&&isNormalizedPrimary(state.state)&&context.membership.role==='ADMIN'),
+        incomeEditSupported:Boolean(state&&isNormalizedPrimary(state.state)&&income?.ready&&context.membership.role==='ADMIN'),
+        incomeEditReadbackSupported:Boolean(stage10QaIncomeEnabled()&&state&&isNormalizedPrimary(state.state)&&context.membership.role==='ADMIN'),
+        ...(stage10QaBenefitEnabled()?{
+          benefitReadbackSupported:benefitReadbackReady,
+          benefitEditReadbackSupported:benefitReadbackReady,
+          benefitEditSupported:Boolean(benefitReadbackReady&&benefit?.ready),
+          benefitReversalReadbackSupported:Boolean(benefitReadbackReady&&stage10QaBenefitReversalEnabled()),
+          benefitReversalSupported:Boolean(benefitReadbackReady&&benefit?.ready&&stage10QaBenefitReversalEnabled()),
+          benefitSupported:Boolean(benefitReadbackReady&&benefit?.ready),
+          benefitBinding:benefit?.ready?{accountId:benefit.accountId,paymentMethodId:benefit.paymentMethodId}:null,
+        }:{}),
+        ...(stage10QaCreditPreviewEnabled()?{creditPreviewSupported:Boolean(state&&isNormalizedPrimary(state.state)&&context.membership.role==='ADMIN'),creditHistorySupported:Boolean(state&&isNormalizedPrimary(state.state)&&context.membership.role==='ADMIN'),creditEditSupported:Boolean(state&&isNormalizedPrimary(state.state)&&context.membership.role==='ADMIN')}:{}) ,
+        creditReversalSupported:Boolean(stage10QaCreditReversalEnabled()&&state&&isNormalizedPrimary(state.state)&&context.membership.role==='ADMIN'),
+        creditReversalReadbackSupported:Boolean(stage10QaCreditReversalEnabled()&&state&&isNormalizedPrimary(state.state)&&context.membership.role==='ADMIN'),
         allowed:Boolean(state&&isNormalizedPrimary(state.state)),
         editSupported:Boolean(state&&isNormalizedPrimary(state.state)),
         revision:state?.revision??null,

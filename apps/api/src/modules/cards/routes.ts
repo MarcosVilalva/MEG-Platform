@@ -1,10 +1,16 @@
+import {registerStage10QaCreditReversal} from './stage10-qa-credit-reversal';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import {cardPurchaseStatementMonth} from './purchase-cycle-canonical';
+import {registerStage10QaCreditPreview} from './stage10-qa-credit-preview';
+import {registerStage10QaCreditCreate} from './stage10-qa-credit-create';
+import {registerStage10QaCreditHistory} from './stage10-qa-credit-history';
+import {registerStage10QaCreditAutocomplete} from './stage10-qa-credit-autocomplete';
+import {registerStage10QaCreditEditRead,parseQaCardEdit,qaCardEditState,qaCardEditSnapshot,qaEditAuditMatches,QaCardEditError,type QaCardEditContext} from './stage10-qa-credit-edit';
 import {cardInstallmentRemaining} from '../finance/card-statement-canonical';
 import { Prisma, prisma } from '@meg/database';
-import { mutationRequestHash, receiptCreateData } from '../app-state/mutation-receipt';
+import { mutationRequestHash, receiptCreateData, isConsumedOperationIdentity } from '../app-state/mutation-receipt';
 import { recordFinancialAudit } from '../finance/audit';
 import { serializableFinancialTransaction } from '../finance/monetary-protection';
 import { resolveWorkspaceContext } from '../workspaces/service';
@@ -101,7 +107,21 @@ function validationError(reply: FastifyReply, details: unknown) {
   return reply.code(400).send({ error: 'VALIDATION_ERROR', details });
 }
 
+function qaEditMutationError(reply:FastifyReply,error:unknown,identity?:{operationId:string;workspaceId:string;requestHash:string}){
+  const code=error instanceof QaCardEditError||error instanceof CardMutationError||error instanceof CardDomainError?error.code:null;
+  if(identity&&code&&['QA_CARD_EDIT_STALE_SNAPSHOT','QA_CARD_EDIT_INSTALLMENT_LOCKED','QA_CARD_EDIT_REVERSAL_PROTECTED',
+    'CARD_PURCHASE_PAYMENT_EXISTS','QA_CARD_EDIT_TARGET_MISMATCH','CARD_LIMIT_EXCEEDED',
+    'CARD_LIMIT_CONFIRMATION_REQUIRED','INVALID_CATEGORY','INVALID_CARD'].includes(code)){
+    return reply.code(['INVALID_CATEGORY','INVALID_CARD'].includes(code)?400:409).send({
+      ...(error instanceof CardDomainError?error.details??{}:{}),error:code,
+      disposition:'rejected-before-commit',...identity,
+    });
+  }
+  return mutationError(reply,error);
+}
+
 function mutationError(reply: FastifyReply, error: unknown) {
+  if (error instanceof QaCardEditError) return reply.code(error.statusCode).send({error:error.code});
   if (error instanceof CardDomainError) return domainError(reply, error);
   if (error instanceof CardMutationError) {
     return reply.code(error.statusCode).send({ error: error.code, details: error.details });
@@ -133,8 +153,9 @@ function legacyState(value: unknown) {
   };
 }
 
-async function sharedCardContext(userId: string): Promise<CardMutationContext> {
-  const context = await resolveWorkspaceContext(userId);
+async function sharedCardContext(userId: string,qa?:QaCardEditContext): Promise<CardMutationContext> {
+  const context = await resolveWorkspaceContext(userId,qa?{allowLegacyBootstrap:false}:{});
+  if(qa&&(context.workspaceId!==qa.workspaceId||context.membership.role!=='ADMIN'))throw new QaCardEditError(403,'QA_CARD_EDIT_CONTEXT_MISMATCH');
   const saved = await prisma.appState.findUnique({ where: { workspaceId: context.workspaceId }, select: { state: true } });
   return {
     ownerId: context.workspace.ownerId,
@@ -200,9 +221,12 @@ async function protectedCardMutation(input: {
   requestHash: string;
   mutationType: string;
   work: (tx: Tx) => Promise<JsonRecord>;
+  qa?:QaCardEditContext;
 }): Promise<JsonRecord> {
   try {
     return await serializableFinancialTransaction<JsonRecord>(async (tx) => {
+      const qa=input.qa;
+      if(qa)input.context.legacy=legacyState(await qaCardEditState(tx,qa.actorId,qa.workspaceId,input.context.ownerId));
       const previous = await tx.cloudMutationReceipt.findUnique({
         where: {
           workspaceId_operationId: {
@@ -215,11 +239,30 @@ async function protectedCardMutation(input: {
         if (previous.requestHash !== input.requestHash) {
           throw new CardMutationError(409, 'OPERATION_ID_REUSED');
         }
+        if(qa){
+          const m=(previous.response as {qaEdit?:Record<string,unknown>}|null)?.qaEdit;
+          if(previous.mutationType!==input.mutationType||previous.expiresAt<=new Date()||!m||
+            m.actorId!==qa.actorId||m.purchaseId!==qa.purchaseId||m.targetId!==qa.targetId||m.kind!==qa.kind||
+            m.expectedSnapshot!==qa.expectedSnapshot||!await qaEditAuditMatches(tx,qa,input.operationId))
+           throw new QaCardEditError(409,'OPERATION_ID_REUSED');
+        }
         return replayResponse(previous.response);
       }
-
+      if(qa){
+        if(await isConsumedOperationIdentity(tx,qa.workspaceId,input.operationId))throw new QaCardEditError(409,'OPERATION_ID_REUSED');
+        const current=await qaCardEditSnapshot(tx,input.context.ownerId,qa.purchaseId);
+        if(current.snapshot!==qa.expectedSnapshot)throw new QaCardEditError(409,'QA_CARD_EDIT_STALE_SNAPSHOT');
+        if(new Prisma.Decimal(current.purchase.totalDecimal).lte(0)||current.purchase.entries.some(e=>new Prisma.Decimal(e.amountDecimal).lte(0)))throw new QaCardEditError(409,'QA_CARD_EDIT_REVERSAL_PROTECTED');
+        if(qa.kind==='purchase'&&!current.purchase.editable)throw new QaCardEditError(409,'CARD_PURCHASE_PAYMENT_EXISTS');
+        if(qa.kind==='installment'){
+          const entry=current.purchase.entries.find(e=>e.id===qa.targetId);
+          if(!entry)throw new QaCardEditError(404,'QA_CARD_EDIT_TARGET_MISMATCH');
+          if(!entry.editable)throw new QaCardEditError(409,'QA_CARD_EDIT_INSTALLMENT_LOCKED');
+        }
+      }
       const response = await input.work(tx);
-      const protectedResponse: JsonRecord = { ...response, idempotentReplay: false };
+      const protectedResponse: JsonRecord = { ...response, idempotentReplay: false,
+        ...(qa?{qaEdit:{...qa,afterSnapshot:(await qaCardEditSnapshot(tx,input.context.ownerId,qa.purchaseId)).snapshot}}:{}) };
       await createMutationReceipt(tx, {
         workspaceId: input.context.workspaceId,
         operationId: input.operationId,
@@ -231,6 +274,7 @@ async function protectedCardMutation(input: {
     });
   } catch (error) {
     if (isUniqueConflict(error)) {
+      if(input.qa)throw new QaCardEditError(409,'QA_CARD_EDIT_RECONCILIATION_REQUIRED');
       const previous = await prisma.cloudMutationReceipt.findUnique({
         where: {
           workspaceId_operationId: {
@@ -270,6 +314,7 @@ async function editablePurchase(tx: Tx, ownerId: string, id: string) {
     include: { entries: true, category: true, card: true },
   });
   if (!purchase) throw new CardMutationError(404, 'PURCHASE_NOT_FOUND');
+  if(purchase.reversalOfPurchaseId||await tx.cardPurchase.count({where:{reversalOfPurchaseId:purchase.id}}))throw new CardMutationError(409,'QA_CARD_EDIT_REVERSAL_PROTECTED');
   const lockedEntries = purchase.entries.filter((entry) => entry.status === 'paid' || Number(entry.partialPaidAmount || 0) > 0);
   if (lockedEntries.length) {
     throw new CardMutationError(409, 'CARD_PURCHASE_PAYMENT_EXISTS', {
@@ -284,6 +329,12 @@ async function editablePurchase(tx: Tx, ownerId: string, id: string) {
 }
 
 export async function cardRoutes(app: FastifyInstance) {
+  registerStage10QaCreditPreview(app);
+  registerStage10QaCreditCreate(app);
+  registerStage10QaCreditHistory(app);
+  registerStage10QaCreditAutocomplete(app);
+  registerStage10QaCreditEditRead(app);
+  registerStage10QaCreditReversal(app);
   app.get('/', { preHandler: app.authorize([...readRoles]) }, async (request, reply) => {
     const parsed = z.object({ month: monthSchema }).safeParse(request.query);
     if (!parsed.success) return validationError(reply, parsed.error.flatten());
@@ -469,24 +520,33 @@ export async function cardRoutes(app: FastifyInstance) {
   });
 
   app.patch('/purchases/:id', { preHandler: app.authorize([...writeRoles]) }, async (request, reply) => {
-    const parsed = purchaseUpdateSchema.safeParse(request.body);
-    if (!parsed.success) return validationError(reply, parsed.error.flatten());
     const { id } = request.params as { id: string };
-    const context = await sharedCardContext(request.user.sub);
-    const { operationId, allowOverLimit, ...purchaseInput } = parsed.data;
-    const requestHash = mutationRequestHash({ id, purchase: purchaseInput, allowOverLimit });
-
+    let qaIdentity:{operationId:string;workspaceId:string;requestHash:string}|undefined;
     try {
+      const qaInput=parseQaCardEdit(request,'purchase',id);
+      const qa=qaInput?.qa;
+      const parsed=purchaseUpdateSchema.safeParse(request.body);
+      if(!qaInput&&!parsed.success)return validationError(reply,parsed.error.flatten());
+      const payload=(qaInput?qaInput.body:parsed.data) as z.infer<typeof purchaseUpdateSchema>&{notes?:string};
+      const context=await sharedCardContext(request.user.sub,qa);
+      const {operationId,allowOverLimit,...purchaseInput}=payload;
+      const requestHash=mutationRequestHash({id,purchase:purchaseInput,allowOverLimit,...(qa?{qa}:{})});
+      if(qa)qaIdentity={operationId,workspaceId:qa.workspaceId,requestHash};
       const response = await protectedCardMutation({
         context,
         operationId,
         requestHash,
         mutationType: 'CARD_PURCHASE_UPDATE',
+        qa,
         work: async (tx): Promise<JsonRecord> => {
           const before = await editablePurchase(tx, context.ownerId, id);
           const targetCardId = purchaseInput.cardId ?? before.cardId;
           const targetCategoryId = purchaseInput.categoryId !== undefined ? purchaseInput.categoryId : before.categoryId;
           const card = await assertCardAndCategory(tx, context.ownerId, targetCardId, targetCategoryId);
+          if(qa){
+            const category=await tx.category.findFirst({where:{id:targetCategoryId??'',isActive:true,type:'expense',OR:[{userId:context.ownerId},{userId:null}]},select:{id:true}});
+            if(!category)throw new QaCardEditError(400,'INVALID_CATEGORY');
+          }
           const nextPurchaseDate = purchaseInput.purchaseDate ?? before.purchaseDate.toISOString().slice(0, 10);
           const shouldRecalculateStatementMonths = targetCardId !== before.cardId
             || nextPurchaseDate !== before.purchaseDate.toISOString().slice(0, 10);
@@ -509,6 +569,7 @@ export async function cardRoutes(app: FastifyInstance) {
               ...(purchaseInput.cardId !== undefined ? { cardId: card.id } : {}),
               ...(purchaseInput.categoryId !== undefined ? { categoryId: purchaseInput.categoryId } : {}),
               ...(purchaseInput.description !== undefined ? { description: purchaseInput.description } : {}),
+              ...(qa&&purchaseInput.notes!==undefined?{notes:purchaseInput.notes||null}:{}),
               ...(purchaseInput.purchaseDate !== undefined ? { purchaseDate: new Date(purchaseInput.purchaseDate) } : {}),
             },
           });
@@ -549,26 +610,32 @@ export async function cardRoutes(app: FastifyInstance) {
           return { purchase: after };
         },
       });
-      return reply.send({ ...(response.purchase as object), idempotentReplay: Boolean(response.idempotentReplay) });
+      return reply.send({ ...(response.purchase as object), idempotentReplay: Boolean(response.idempotentReplay),...(qa?{qaEdit:response.qaEdit}:{}) });
     } catch (error) {
-      return mutationError(reply, error);
+      return qaEditMutationError(reply,error,qaIdentity);
     }
   });
 
   app.patch('/installments/:id', { preHandler: app.authorize([...writeRoles]) }, async (request, reply) => {
-    const parsed = installmentUpdateSchema.safeParse(request.body);
-    if (!parsed.success) return validationError(reply, parsed.error.flatten());
     const { id } = request.params as { id: string };
-    const context = await sharedCardContext(request.user.sub);
-    const { operationId, allowOverLimit, ...changes } = parsed.data;
-    const requestHash = mutationRequestHash({ id, installment: changes, allowOverLimit });
-
+    let qaIdentity:{operationId:string;workspaceId:string;requestHash:string}|undefined;
     try {
+      const qaInput=parseQaCardEdit(request,'installment',id);
+      const qa=qaInput?.qa;
+      const qaBody=qaInput?.body as {operationId:string;allowOverLimit?:boolean;amountDecimal?:string;statementMonth?:string}|undefined;
+      const parsed=installmentUpdateSchema.safeParse(qaBody?{operationId:qaBody.operationId,allowOverLimit:qaBody.allowOverLimit,
+        amount:qaBody.amountDecimal===undefined?undefined:Number(qaBody.amountDecimal),statementMonth:qaBody.statementMonth}:request.body);
+      if(!parsed.success)return validationError(reply,parsed.error.flatten());
+      const context=await sharedCardContext(request.user.sub,qa);
+      const {operationId,allowOverLimit,...changes}=parsed.data;
+      const requestHash=mutationRequestHash({id,installment:changes,allowOverLimit,...(qa?{qa}:{})});
+      if(qa)qaIdentity={operationId,workspaceId:qa.workspaceId,requestHash};
       const response = await protectedCardMutation({
         context,
         operationId,
         requestHash,
         mutationType: 'CARD_INSTALLMENT_UPDATE',
+        qa,
         work: async (tx): Promise<JsonRecord> => {
           const before = await tx.cardInstallment.findFirst({
             where: {
@@ -578,6 +645,7 @@ export async function cardRoutes(app: FastifyInstance) {
             include: { purchase: { include: { card: true, category: true } } },
           });
           if (!before) throw new CardMutationError(404, 'CARD_INSTALLMENT_NOT_FOUND');
+          if(before.purchase.reversalOfPurchaseId||await tx.cardPurchase.count({where:{reversalOfPurchaseId:before.purchaseId}}))throw new CardMutationError(409,'QA_CARD_EDIT_REVERSAL_PROTECTED');
           if (before.status !== 'open') {
             throw new CardMutationError(409, 'CARD_INSTALLMENT_ALREADY_PAID', { installmentId: id, status: before.status });
           }
@@ -614,7 +682,9 @@ export async function cardRoutes(app: FastifyInstance) {
             where: { purchaseId: before.purchaseId },
             orderBy: { number: 'asc' },
           });
-          const totalAmount = Math.round(entries.reduce((sum, entry) => sum + Number(entry.amount), 0) * 100) / 100;
+          const totalAmount = qa
+            ? entries.reduce((sum,entry)=>sum.plus(entry.amount),new Prisma.Decimal(0))
+            : Math.round(entries.reduce((sum, entry) => sum + Number(entry.amount), 0) * 100) / 100;
           const purchase = await tx.cardPurchase.update({
             where: { id: before.purchaseId },
             data: { totalAmount },
@@ -646,9 +716,10 @@ export async function cardRoutes(app: FastifyInstance) {
         ...(response.installment as object),
         purchase: response.purchase,
         idempotentReplay: Boolean(response.idempotentReplay),
+        ...(qa?{qaEdit:response.qaEdit}:{}),
       });
     } catch (error) {
-      return mutationError(reply, error);
+      return qaEditMutationError(reply,error,qaIdentity);
     }
   });
 

@@ -8,6 +8,9 @@ import {LaunchesStage09, type LaunchesFilterPreset} from './LaunchesStage09';
 import type {QaLaunchTarget} from '../stage10/LaunchActionsQa';
 import {displayMoney, readAuthorizedHistory, readSmartAuthorizedHistory, type HistoryProgress} from './authorized-history';
 import {filterEventsForPeriod,periodForMonth,type LaunchPeriod} from './period-scope';
+import {stage10LocalQaWriteOptIn} from '../integrated-qa/stage10-qa-monetary-create';
+import {readQaCardHistory} from './qa-card-history-client';
+import type {CardHistoryRow} from './qa-card-history-contract';
 
 const todayBrazil = () => {
  const parts = new Intl.DateTimeFormat('en-US', {
@@ -67,6 +70,7 @@ function buildReadOnlyData(
   type:event.type, status:event.status,
   amount:displayMoney(event.amount), signedAmount:displayMoney(event.signedAmount),
   categoryId:event.categoryId,accountId:event.accountId,
+  qaUnassignedPending:event.type==='expense'&&event.status==='planned'&&event.accountId===null&&event.legacyTransactionId===event.id&&event.sourcePayload?.id===event.id&&event.sourcePayload?.__megStage10QaSource==='web-monetary-create-v1'&&event.sourcePayload?.financialAccountId===null&&Number(event.signedAmount)<0,
   legacyCategoryName:!event.categoryId ? rawLabel(event.sourcePayload?.category) : undefined,
   paymentMethodName:event.paymentMethod?.name
    || (event.paymentMethodId ? nameMethods.get(event.paymentMethodId) : undefined)
@@ -146,15 +150,19 @@ export type PrismReadOnlyCallbacks = {
  onLoading?:()=>void;
  onNew:()=>void;
  onEdit:(row:QaLaunchTarget)=>void;
+ onCardEdit?:(selection:import('../integrated-qa/stage10-qa-credit-editor-contract').CardEditSelection)=>void;
+ onBenefitEdit?:(row:QaLaunchTarget)=>void;
+ onBenefitReversal?:(row:QaLaunchTarget)=>void;
  onNotice:(message:string)=>void;
 };
-type Props={userId:string;userName:string;onHome:()=>void;prismReadOnlyCallbacks?:PrismReadOnlyCallbacks;periodMonth?:string;onPeriodChange?:(month:string)=>void;periodSelection?:LaunchPeriod;onPeriodSelectionChange?:(period:LaunchPeriod)=>void;globalSearch?:{query:string;revision:number}};
-export function OperationalLaunches({userId,userName,onHome,prismReadOnlyCallbacks,periodMonth,onPeriodChange,periodSelection,onPeriodSelectionChange,globalSearch}:Props){
+type Props={refreshRevision?:number;userId:string;userName:string;onHome:()=>void;prismReadOnlyCallbacks?:PrismReadOnlyCallbacks;cardEditEnabled?:boolean;qaBenefitEditIds?:ReadonlySet<string>;qaBenefitReversalIds?:ReadonlySet<string>;qaIncomeEditIds?:ReadonlySet<string>;periodMonth?:string;onPeriodChange?:(month:string)=>void;periodSelection?:LaunchPeriod;onPeriodSelectionChange?:(period:LaunchPeriod)=>void;globalSearch?:{query:string;revision:number}};
+export function OperationalLaunches({refreshRevision=0,userId,userName,onHome,prismReadOnlyCallbacks,cardEditEnabled=false,qaBenefitEditIds,qaBenefitReversalIds,qaIncomeEditIds,periodMonth,onPeriodChange,periodSelection,onPeriodSelectionChange,globalSearch}:Props){
  const month=periodSelection?.month??periodMonth??todayBrazil().slice(0,7);
  const period=periodSelection??periodForMonth(month);
  const periodKey=JSON.stringify(period);
  const historyCache=useRef<{userId:string;revision:string;items:FinancialEvent[]}|null>(null);
  const [data,setData]=useState<HomeFinancialData|null>(null);
+ const [cardHistory,setCardHistory]=useState<CardHistoryRow[]|null>(null);
  const [error,setError]=useState('');
  const [progress,setProgress]=useState<HistoryProgress>({loaded:0,total:0,pass:1,mode:'snapshot'});
  const [version,setVersion]=useState(0);
@@ -166,7 +174,7 @@ export function OperationalLaunches({userId,userName,onHome,prismReadOnlyCallbac
  useEffect(()=>{
   const controller=new AbortController();
   const {signal}=controller;
-  setData(null);prismReadOnlyCallbacks?.onLoading?.();setError('');setCanFilterCanonically(false);loadedRevision.current='';setProgress({loaded:0,total:0,pass:1,mode:'snapshot'});
+  setData(null);setCardHistory(null);prismReadOnlyCallbacks?.onLoading?.();setError('');setCanFilterCanonically(false);loadedRevision.current='';setProgress({loaded:0,total:0,pass:1,mode:'snapshot'});
   const run=async()=>{
    try{
     // O snapshot da API oferece consistência transacional para eventos.
@@ -204,13 +212,23 @@ export function OperationalLaunches({userId,userName,onHome,prismReadOnlyCallbac
     const cardsRead = prismReadOnlyCallbacks
      ? authenticatedRequest<PrismCardRead[]>('/cards?month='+encodeURIComponent(month),{cache:'no-store',signal})
      : Promise.resolve([] as PrismCardRead[]);
-    const [events,summary,accounts,categories,methods,cards]=await Promise.all([
+    const cardHistoryRead=prismReadOnlyCallbacks&&stage10LocalQaWriteOptIn()
+     ? (async()=>{
+        const gate=await authenticatedRequest<{protocol:string;allowed:boolean;workspaceId?:string;creditHistorySupported?:boolean}>(
+         '/app-state/stage10-qa-write-gate',{cache:'no-store',signal},{expectedUserId:userId,retryUnauthorized:false});
+        if(gate.creditHistorySupported!==true)return null;
+        if(gate.allowed!==true||gate.protocol!=='meg-stage10-qa-transactional-mirror-v1'||!gate.workspaceId)
+         throw new Error('CARD_HISTORY_CONTEXT_MISMATCH');
+        return readQaCardHistory(userId,gate.workspaceId,period,signal);
+       })()
+     : Promise.resolve(null);
+    const [events,summary,accounts,categories,methods,cards,creditHistory]=await Promise.all([
      eventRead,
      multiPeriod?Promise.resolve(null):authenticatedRequest<FinanceSummary>('/finance/summary?month='+encodeURIComponent(month),{cache:'no-store',signal}),
      authenticatedRequest<Account[]>('/finance/accounts',{cache:'no-store',signal}),
      authenticatedRequest<Category[]>('/finance/categories',{cache:'no-store',signal}),
      authenticatedRequest<PaymentMethod[]>('/finance/payment-methods',{cache:'no-store',signal}),
-     cardsRead,
+     cardsRead,cardHistoryRead,
     ]);
     if(signal.aborted)return;
     const after=await financeClient.getSyncStatus();
@@ -222,6 +240,11 @@ export function OperationalLaunches({userId,userName,onHome,prismReadOnlyCallbac
     if(completeHistory)historyCache.current={userId,revision:before.token,items:completeHistory};
     setCanFilterCanonically(before.capabilities?.filteredSummaryV1===true);
     if(prismReadOnlyCallbacks)prismReadOnlyCallbacks.onLoaded({events,accounts,categories,methods,cards});
+    if(creditHistory){
+     const eventIds=new Set(events.map(event=>event.id));
+     if(creditHistory.some(row=>eventIds.has(row.id)))throw new Error('CARD_HISTORY_ROW_ID_COLLISION');
+    }
+    setCardHistory(creditHistory);
     setData(buildReadOnlyData(events,summary,accounts,categories,methods,Boolean(prismReadOnlyCallbacks)));
    }catch(cause){
     if(!signal.aborted){
@@ -237,7 +260,7 @@ export function OperationalLaunches({userId,userName,onHome,prismReadOnlyCallbac
   const invalidate=()=>reload();
   window.addEventListener('meg:data-invalidated',invalidate);
   return ()=>{controller.abort();window.removeEventListener('meg:data-invalidated',invalidate)};
- },[userId,month,periodKey,version,reload,prismReadOnlyCallbacks]);
+ },[userId,month,periodKey,version,refreshRevision,reload,prismReadOnlyCallbacks]);
  const readCanonicalFiltered=useCallback(async(
   criteria:LaunchesFilterPreset,grid:DataGridFilterState,signal:AbortSignal,
  ):Promise<CanonicalFilteredHistorySummary|null>=>{
@@ -299,7 +322,7 @@ export function OperationalLaunches({userId,userName,onHome,prismReadOnlyCallbac
   </section>;
  }
  return <LaunchesStage09
-  key={userId+':'+periodKey} data={data} mode="live" periodMonth={month} userId={userId}
+  key={userId+':'+periodKey} data={data} cardHistory={cardHistory} mode="live" periodMonth={month} userId={userId}
   periodSelection={period} onPeriodSelectionChange={onPeriodSelectionChange?next=>{filterMemory.current={};onPeriodSelectionChange(next)}:undefined}
   onPeriodChange={onPeriodChange?next=>{filterMemory.current={};onPeriodChange(next)}:undefined}
   exportUserName={userName} onRefresh={reload} globalSearch={globalSearch}
@@ -307,6 +330,6 @@ export function OperationalLaunches({userId,userName,onHome,prismReadOnlyCallbac
   rememberedFilters={filterMemory.current} onRememberFilters={rememberFilters}
   onNew={prismReadOnlyCallbacks?.onNew??(()=>{})} onHome={onHome}
   qaActions={Boolean(prismReadOnlyCallbacks)} readOnlyRealData={Boolean(prismReadOnlyCallbacks)}
-  onQaEdit={prismReadOnlyCallbacks?.onEdit} onQaNotice={prismReadOnlyCallbacks?.onNotice}
+  onQaEdit={prismReadOnlyCallbacks?.onEdit} onQaCardEdit={cardEditEnabled?prismReadOnlyCallbacks?.onCardEdit:undefined} onQaBenefitEdit={prismReadOnlyCallbacks?.onBenefitEdit} qaBenefitEditIds={qaBenefitEditIds} qaBenefitReversalIds={qaBenefitReversalIds} onQaBenefitReversal={prismReadOnlyCallbacks?.onBenefitReversal} qaIncomeEditIds={qaIncomeEditIds} onQaNotice={prismReadOnlyCallbacks?.onNotice}
  />;
 }

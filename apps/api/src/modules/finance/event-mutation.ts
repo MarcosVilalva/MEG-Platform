@@ -49,6 +49,8 @@ export async function createFinancialEventProtected(userId: string, input: Creat
     throw new FinancialEventMutationError('TRANSFER_CONTRACT_NOT_READY');
   }
   const isolatedIncome=stage10QaIncomeEnabled()&&input.type==='income';
+  const unassignedPendingQa=stage10QaWebWriteEnabled()&&input.type==='expense'&&input.status==='planned'&&!input.accountId;
+  if(unassignedPendingQa&&!expectedWorkspaceId)throw new FinancialEventMutationError('STAGE10_QA_PENDING_WORKSPACE_REQUIRED');
   if(isolatedIncome&&!expectedWorkspaceId)throw new FinancialEventMutationError('STAGE10_QA_INCOME_WORKSPACE_REQUIRED');
   // Cliente com contexto fixo nao pode disparar bootstrap legado.
   const workspace = await resolveWorkspaceContext(userId,
@@ -63,6 +65,10 @@ export async function createFinancialEventProtected(userId: string, input: Creat
     if(workspace.membership.role!=='ADMIN')throw new FinancialEventMutationError('STAGE10_QA_INCOME_WORKSPACE_ADMIN_REQUIRED');
     await assertWorkspaceWriteAccess(workspace.workspaceId);
   }
+  if(unassignedPendingQa){
+    if(workspace.membership.role!=='ADMIN')throw new FinancialEventMutationError('STAGE10_QA_PENDING_WORKSPACE_ADMIN_REQUIRED');
+    await assertWorkspaceWriteAccess(workspace.workspaceId);
+  }
   const dataOwnerId = workspace.workspace.ownerId;
   const requestHash = input.operationId
     ? mutationRequestHash({ ...input, operationId: undefined, allowDuplicate: undefined })
@@ -70,6 +76,7 @@ export async function createFinancialEventProtected(userId: string, input: Creat
 
   try {
     return await serializableFinancialTransaction(async (tx) => {
+      if(unassignedPendingQa&&!await tx.workspaceMember.findFirst({where:{workspaceId:workspace.workspaceId,userId,role:'ADMIN',status:'ACTIVE',isActive:true,workspace:{isActive:true,ownerId:dataOwnerId}},select:{id:true}}))throw new FinancialEventMutationError('STAGE10_QA_PENDING_WORKSPACE_ADMIN_REQUIRED');
       if (input.operationId && requestHash) {
         const previous = await tx.cloudMutationReceipt.findUnique({
           where: { workspaceId_operationId: { workspaceId: workspace.workspaceId, operationId: input.operationId } },
@@ -152,6 +159,13 @@ export async function createFinancialEventProtected(userId: string, input: Creat
       // This does not enable a mirror on production or a persisted QA database.
       const qaMirror = stage10QaWebWriteEnabled() || stage10UnificationSyntheticMirrorEnabled();
       const qaIncome=qaMirror&&input.type==='income'&&stage10QaIncomeEnabled();
+      if(unassignedPendingQa){
+        if(resolvedStatus!=='planned'||Number(values.signedAmount)>=0)throw new FinancialEventMutationError('STAGE10_QA_MONETARY_ACCOUNT_REQUIRED');
+        if(!input.operationId||!category||category.type!=='expense'||!paymentMethod||
+          !Number.isSafeInteger(Math.round(input.amount*100))||Math.abs(input.amount*100-Math.round(input.amount*100))>0.00001||
+          !/^\d{4}-\d{2}-\d{2}$/.test(input.date)||!Number.isFinite(Date.parse(input.date))||new Date(input.date).toISOString().slice(0,10)!==input.date||
+          (input.competence!==undefined&&input.competence!==input.date.slice(0,7)))throw new FinancialEventMutationError('STAGE10_QA_PENDING_INPUT_INVALID');
+      }
       if (qaMirror && input.type !== 'expense') {
         if(!qaIncome)throw new FinancialEventMutationError('STAGE10_QA_ONLY_MONETARY_EXPENSE_SUPPORTED');
         const income=await stage10QaIncomeCatalog(tx,dataOwnerId);
@@ -202,7 +216,7 @@ export async function createFinancialEventProtected(userId: string, input: Creat
 
       const qaMirrorResult = qaMirror
         ? await mirrorNewMonetaryExpenseToLegacyQa(
-            tx, workspace.workspaceId, dataOwnerId, event.id, input.amount,qaIncome,
+            tx, workspace.workspaceId, dataOwnerId, event.id, input.amount,qaIncome,unassignedPendingQa,
           )
         : null;
 

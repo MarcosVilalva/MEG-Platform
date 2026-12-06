@@ -1,0 +1,18 @@
+/* Adaptacao funcional QA sobre a identidade do editor oficial de Etapa 10. */
+dialog.meg-t10-benefit-reversal{box-sizing:border-box;position:fixed;inset:0;margin:auto;width:min(540px,calc(100% - 24px));max-height:calc(100dvh - 24px);color:#e8faf8;font-family:Inter,system-ui,sans-serif;overflow:hidden;}
+dialog.meg-t10-benefit-reversal:not([open]){display:none}
+dialog.meg-t10-benefit-reversal::backdrop{background:#001319d9;backdrop-filter:blur(4px)}
+.meg-t10-benefit-reversal-body{display:grid;gap:10px;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;}
+.meg-t10-benefit-reversal .meg-t10-benefit-reversal-panel{display:flex;min-width:0;overflow:visible;overflow-wrap:anywhere;}
+.meg-t10-benefit-reversal .meg-t10-benefit-reversal-panel label{display:grid;gap:5px}
+.meg-t10-benefit-reversal .meg-t10-benefit-reversal-panel :is(input,textarea){box-sizing:border-box;min-height:44px}
+.meg-t10-benefit-reversal dl{display:grid;gap:5px;margin:5px 0}
+.meg-t10-benefit-reversal dl>div{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.meg-t10-benefit-reversal dd{margin:0;font-weight:800;font-variant-numeric:tabular-nums}
+.meg-t10-benefit-reversal-available{border-top:1px solid #0c9ea055;padding-top:8px;color:#51f5e0}
+.meg-t10-benefit-reversal-full{min-height:44px;color:#d9fffa;border:1px solid #0b9ea3;background:#033941;border-radius:10px;cursor:pointer}
+.meg-t10-benefit-reversal button:disabled{opacity:.5;cursor:not-allowed}
+.meg-t10-benefit-reversal :is(input,textarea,button):focus-visible{outline:2px solid #21fff0;outline-offset:2px}
+.meg-t10-benefit-reversal .meg-t10-expense-footer{padding:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);}
+.meg-t10-benefit-reversal .meg-t10-expense-footer button,.meg-t10-benefit-reversal header button{min-height:44px;}
+@media(max-width:639px){dialog.meg-t10-benefit-reversal{padding:12px}.meg-t10-benefit-reversal header h3{font-size:1rem}.meg-t10-benefit-reversal .meg-t10-expense-footer button{padding:7px 8px;white-space:normal;}}
