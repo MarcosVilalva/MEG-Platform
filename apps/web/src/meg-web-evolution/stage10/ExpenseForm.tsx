@@ -1,6 +1,7 @@
 import {useCallback,useEffect,useId,useMemo,useRef,useState,type ClipboardEvent,type KeyboardEvent,type RefObject,type CSSProperties} from 'react';
 import {Icon} from '../components/Icon';
-import {suggestionsFromCanonicalHistory,type HistorySnapshot,type AutocompleteSuggestion} from './autocomplete-history';
+import {suggestionsFromCanonicalHistory,descriptionSuggestionsFromCanonicalHistory,categoryHistoryChoices,categoryOnlySelection,suggestionLinkLabels,type HistorySnapshot,type AutocompleteSuggestion} from './autocomplete-history';
+import {browserRecommendationStorage,readRecommendationPreference,recommendationPreferenceKey,writeRecommendationPreference,type SuggestionPreferenceScope} from './history-recommendation-preference';
 import {normalizeFinancialTextInput} from './text-entry-policy';
 import {sameAutocompleteScope,nextAutocompleteIndex,autocompleteFeedback,type AutocompleteScope} from './autocomplete-interaction';
 import {benefitDraftPatch,benefitSuggestionPatch,isBenefitSuggestion,validBenefitBinding,type BenefitBinding} from '../integrated-qa/stage10-qa-benefit-form-contract';
@@ -30,7 +31,7 @@ export type InstallmentSchedule={
  source:'canonical';
 };
 export type ExpenseFormProps={
- catalogs:ExpenseCatalogs;historySnapshot?:HistorySnapshot;
+ catalogs:ExpenseCatalogs;historySnapshot?:HistorySnapshot;recommendationScope?:SuggestionPreferenceScope;
  searchHistorySuggestions?:(query:string,signal:AbortSignal,modality?:ExpenseDraft['modality'])=>Promise<AutocompleteSuggestion[]>;
  schedule?:InstallmentSchedule;
  loadCreditSchedule?:(query:{cardId:string;purchaseDate:string;amountDecimal:string;installments:number},signal:AbortSignal)=>Promise<InstallmentSchedule>;
@@ -120,9 +121,13 @@ function EditCloseGlyph(){
   <path d="M5 5 19 19M19 5 5 19"/>
  </svg>;
 }
-export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,schedule,loadCreditSchedule,onBack,onRequestSave,saveEnabled=false,onRequestArchive,archiveEnabled=false,creditSaveEnabled=false,benefitBinding,onDraftChange,mode='create',initialDraft,historicalRestricted=false,qaMonetaryRestricted=false,qaBenefitRestricted=false,readOnlyRealData=false,launchType='expense'}:ExpenseFormProps){
+export function ExpenseForm({catalogs,historySnapshot,recommendationScope,searchHistorySuggestions,schedule,loadCreditSchedule,onBack,onRequestSave,saveEnabled=false,onRequestArchive,archiveEnabled=false,creditSaveEnabled=false,benefitBinding,onDraftChange,mode='create',initialDraft,historicalRestricted=false,qaMonetaryRestricted=false,qaBenefitRestricted=false,readOnlyRealData=false,launchType='expense'}:ExpenseFormProps){
  const isEdit=mode==='edit';
  const isIncome=launchType==='income';
+ const preferenceKey=recommendationPreferenceKey(recommendationScope);
+ const [recommendationDisplay,setRecommendationDisplay]=useState(()=>({key:preferenceKey,enabled:readRecommendationPreference(browserRecommendationStorage(),preferenceKey)}));
+ const showRecommendations=recommendationDisplay.key===preferenceKey?recommendationDisplay.enabled:readRecommendationPreference(browserRecommendationStorage(),preferenceKey);
+ function toggleRecommendations(){const enabled=!showRecommendations;setRecommendationDisplay({key:preferenceKey,enabled});writeRecommendationPreference(browserRecommendationStorage(),preferenceKey,enabled);}
  const qaScopeLocked=isEdit&&qaMonetaryRestricted;
  const scopeLocked=historicalRestricted||qaScopeLocked;
  const benefitScopeLocked=isEdit&&qaBenefitRestricted;
@@ -184,7 +189,7 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
   document.addEventListener('focusin',dismissOutside);
   return()=>{document.removeEventListener('pointerdown',dismissOutside);document.removeEventListener('focusin',dismissOutside);};
  },[suggestionsOpen,closeSuggestions]);
- const localSuggestions=useMemo(()=>historySnapshot?suggestionsFromCanonicalHistory(historySnapshot,draft.description,5):[],[historySnapshot,draft.description]);
+ const localSuggestions=useMemo(()=>historySnapshot?(isEdit?descriptionSuggestionsFromCanonicalHistory(historySnapshot,draft.description,5):suggestionsFromCanonicalHistory(historySnapshot,draft.description,5,isIncome?'income':draft.modality)):[],[historySnapshot,draft.description,isEdit,isIncome,draft.modality]);
  useEffect(()=>{
   if(!searchHistorySuggestions||!suggestionsOpen)return;
   const query=draft.description.trim();
@@ -205,9 +210,18 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
  const suggestions=searchHistorySuggestions
   ? sameAutocompleteScope(remoteResult?.scope,historyScope)?remoteResult!.items:[]
   : localSuggestions;
- const visibleSuggestions=suggestions.slice(0,3);
+ const recommendationDomain=isIncome?'income':draft.modality;
+ const visibleSuggestions=useMemo(()=>[...suggestions.slice(0,3),...(!isEdit&&showRecommendations?categoryHistoryChoices(suggestions,categories,draft.description,recommendationDomain):[])],[suggestions,isEdit,showRecommendations,categories,draft.description,recommendationDomain]);
  const historyFeedback=autocompleteFeedback({open:suggestionsOpen,remote:Boolean(searchHistorySuggestions),query:historyScope.query,resultMatches:sameAutocompleteScope(remoteResult?.scope,historyScope),errorMatches:sameAutocompleteScope(remoteError?.scope,historyScope),count:visibleSuggestions.length});
  const activeIndex=suggestionsOpen&&activeSuggestion?visibleSuggestions.indexOf(activeSuggestion):-1;
+ useEffect(()=>{
+  if(activeIndex<0)return;
+  const container=suggestionsRef.current,target=document.getElementById(formId+'suggestion-'+activeIndex);
+  if(!container||!target||!container.contains(target))return;
+  const bounds=container.getBoundingClientRect(),item=target.getBoundingClientRect();
+  if(item.top<bounds.top)container.scrollTop-=bounds.top-item.top;
+  else if(item.bottom>bounds.bottom)container.scrollTop+=item.bottom-bounds.bottom;
+ },[activeIndex,formId]);
  const selectedAccount=accounts.find(x=>x.id===draft.accountId);
  const method=visibleMethods.find(x=>x.id===draft.paymentMethodId);
  const isCredit=!isIncome&&draft.modality==='credit';
@@ -287,6 +301,7 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
  function selectSuggestion(s:(typeof suggestions)[number]){
   if(!suggestionsOpen||!visibleSuggestions.includes(s))return;
   setActiveSuggestion(null);
+  if(s.categoryOnly){const selection=!isEdit&&!historicalRestricted?categoryOnlySelection(s,recommendationDomain,categories.map(c=>c.id)):null;if(selection)chooseCategory(selection.categoryId);closeSuggestions();return;}
   // Na edição restrita, autocomplete não substitui vínculos do lançamento existente.
   if(modalityLocked){patch('description',normalizeFinancialTextInput(s.description));closeSuggestions();return;}
   if(isBenefitSuggestion(s,catalogs)){
@@ -369,9 +384,10 @@ export function ExpenseForm({catalogs,historySnapshot,searchHistorySuggestions,s
      {suggestionsOpen&&remoteError&&sameAutocompleteScope(remoteError?.scope,historyScope)&&<p role="alert">{remoteError.message}</p>}
      {suggestionsOpen&&visibleSuggestions.length>0&&<div className="meg-t10-expense-suggestions" ref={suggestionsRef} id={formId+'suggestions'} role="listbox" aria-label="Descrições do histórico">
       <strong className="meg-t10-expense-suggestions-title"><Icon name="list"/> Histórico relacionado</strong>
-      {visibleSuggestions.map((s,index)=><button type="button" key={s.sourceEventId} id={formId+'suggestion-'+index} role="option" tabIndex={-1} aria-selected={activeIndex===index} onClick={()=>selectSuggestion(s)}>{s.description}<small>{s.categoryName??'Categoria indisponível'}{s.source==='card-purchase'?' · '+s.creditCardName:''} · Sem copiar valor ou data</small></button>)}
+      {visibleSuggestions.map((s,index)=><button type="button" key={s.sourceEventId} id={formId+'suggestion-'+index} role="option" tabIndex={-1} aria-selected={activeIndex===index} onClick={()=>selectSuggestion(s)}>{s.categoryOnly?'Somente categoria: '+s.categoryName:s.description}<small>{s.categoryOnly?'Aplicar apenas a categoria, mantendo os demais campos':<>{s.categoryName??'Categoria indisponível'}{!isEdit&&suggestionLinkLabels(s,catalogs,draft.requestedStatus,benefitBinding).map(label=><span key={label}> · {label}</span>)} · Sem copiar valor ou data</>}{s.recommendation&&showRecommendations?' · '+(s.categoryOnly?s.recommendation.categoryMatches:s.recommendation.matches)+' registro(s) encontrado(s)':''}</small></button>)}
      </div>}
-     <label htmlFor={formId+'category'}><Icon name="list"/> Categoria *</label>
+     <div className="meg-t10-category-heading"><label htmlFor={formId+'category'}><Icon name="list"/> Categoria *</label>
+     {!isEdit&&<button type="button" className="meg-t10-history-preference" aria-pressed={showRecommendations} onClick={toggleRecommendations}>Sugestões: {showRecommendations?'ativadas':'desativadas'}</button>}</div>
      <select id={formId+'category'} value={draft.categoryId} disabled={historicalRestricted} onChange={e=>chooseCategory(e.target.value)}>
       <option value="">SELECIONE UMA CATEGORIA</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
      </select>

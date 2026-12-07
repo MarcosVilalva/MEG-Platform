@@ -48,6 +48,7 @@ jobs:
           set -euo pipefail
           node --import tsx --test \
             apps/web/src/meg-web-evolution/stage10/autocomplete-interaction.contract.test.mjs \
+            apps/web/src/meg-web-evolution/stage10/history-recommendation.contract.test.mjs \
             apps/web/src/meg-web-evolution/stage10/category-picker-search.contract.test.mjs \
             apps/web/src/meg-web-evolution/stage10/brl-money-mask.canonical.contract.test.mjs \
             apps/web/src/meg-web-evolution/integrated-qa/stage10-qa-credit-autocomplete.contract.test.mjs \

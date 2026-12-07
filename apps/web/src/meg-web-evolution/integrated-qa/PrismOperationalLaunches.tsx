@@ -23,7 +23,7 @@ import type {QaLaunchTarget} from '../stage10/LaunchActionsQa';
 import {ExpenseForm,EMPTY_EXPENSE_DRAFT,type ExpenseCatalogs,type ExpenseDraft} from '../stage10/ExpenseForm';
 import type {HistoricalExpenseEditPayload} from './HistoricalExpenseWorkbenchEditor';
 import {PrismLaunchChoice,PrismCloseGlyph} from './PrismLaunchChoice';
-import {suggestionsFromCanonicalHistory} from '../stage10/autocomplete-history';
+import {suggestionsFromCanonicalHistory,descriptionSuggestionsFromCanonicalHistory} from '../stage10/autocomplete-history';
 import {readQaCreditSuggestions} from './stage10-qa-credit-autocomplete-client';
 import {mergeExpenseSuggestions} from './stage10-qa-credit-autocomplete-contract';
 import {readAuthorizedHistory} from '../launches/authorized-history';
@@ -130,6 +130,7 @@ export default function PrismOperationalLaunches({
  const [qaWriteReady,setQaWriteReady]=useState(false);
  const [incomeGate,setIncomeGate]=useState<{workspaceId:string;methodIds:string[]}|null>(null);
  const [archiveWorkspace,setArchiveWorkspace]=useState<string|null>(null);
+ const [recommendationWorkspace,setRecommendationWorkspace]=useState<{userId:string;workspaceId:string}|null>(null);
  const [incomeEditReady,setIncomeEditReady]=useState(false);
  const [incomeEditWorkspace,setIncomeEditWorkspace]=useState<string|null>(null);
  const [benefitBinding,setBenefitBinding]=useState<BenefitBinding|null>(null);
@@ -237,7 +238,7 @@ export default function PrismOperationalLaunches({
  benefitContext.current={userId,overlay,binding:benefitBinding,catalogs,ready:qaWriteReady};
  useEffect(()=>{
   setBenefitBinding(null);setBenefitRecoveryWorkspace(null);setBenefitEditReady(false);setBenefitEditWorkspace(null);setBenefitReversalWorkspace(null);setBenefitReversalReady(false);
-  setQaWriteReady(false);setArchiveWorkspace(null);setIncomeGate(null);setIncomeEditReady(false);setIncomeEditWorkspace(null);setCreditPreviewWorkspace(null);setCreditHistoryReady(false);setCreditEditReady(false);setCreditReversalReady(false);setCreditReversalWorkspace(null);
+  setQaWriteReady(false);setArchiveWorkspace(null);setRecommendationWorkspace(null);setIncomeGate(null);setIncomeEditReady(false);setIncomeEditWorkspace(null);setCreditPreviewWorkspace(null);setCreditHistoryReady(false);setCreditEditReady(false);setCreditReversalReady(false);setCreditReversalWorkspace(null);
   if(!readData||!stage10LocalQaWriteOptIn())return;
   let cancelled=false;
   void authenticatedRequest<{protocol:string;allowed:boolean;incomeSupported?:boolean;archiveSupported?:boolean;incomeEditSupported?:boolean;incomeEditReadbackSupported?:boolean;creditPreviewSupported?:boolean;creditHistorySupported?:boolean;creditEditSupported?:boolean;creditReversalSupported?:boolean;creditReversalReadbackSupported?:boolean;workspaceId?:string;incomePaymentMethodIds?:string[];benefitSupported?:boolean;benefitReadbackSupported?:boolean;benefitEditSupported?:boolean;benefitEditReadbackSupported?:boolean;benefitReversalReadbackSupported?:boolean;benefitReversalSupported?:boolean;benefitBinding?:{accountId:string;paymentMethodId:string}|null}>('/app-state/stage10-qa-write-gate',{cache:'no-store'},{expectedUserId:userId,retryUnauthorized:false})
@@ -245,6 +246,7 @@ export default function PrismOperationalLaunches({
     const ready=result.protocol==='meg-stage10-qa-transactional-mirror-v1'&&result.allowed===true;
     if(readSession()?.user?.id!==userId)return;
     setQaWriteReady(ready);
+    if(ready&&typeof result.workspaceId==='string'&&result.workspaceId)setRecommendationWorkspace({userId,workspaceId:result.workspaceId});
     if(ready&&result.archiveSupported===true&&result.workspaceId)setArchiveWorkspace(result.workspaceId);
     setIncomeEditReady(ready&&result.incomeEditSupported===true);
     if(ready&&result.incomeEditReadbackSupported===true&&result.workspaceId)setIncomeEditWorkspace(result.workspaceId);
@@ -588,8 +590,10 @@ export default function PrismOperationalLaunches({
  },[qaWriteReady,catalogs,userId]);
  // Full historical suggestions are fetched only after the user types a query.
  // Never label the selected month's records as a complete lifetime snapshot.
- const searchHistorySuggestions=useCallback(async(query:string,signal:AbortSignal,type?:'income')=>{
+ const searchHistorySuggestions=useCallback(async(query:string,signal:AbortSignal,type?:'income'|'expense',modality?:ExpenseDraft['modality'])=>{
   const term=query.trim();
+  const assertScope=()=>{if(signal.aborted||readSession()?.user?.id!==userId)throw new Error('AUTOCOMPLETE_SESSION_CHANGED');};
+  assertScope();
   if(term.length<2)return [];
   if(term.length>120)throw new Error('A descrição da pesquisa excedeu o limite autorizado.');
   // PostgreSQL in a C locale may not case-fold accented letters in ILIKE.
@@ -600,31 +604,37 @@ export default function PrismOperationalLaunches({
    (page,pageSize,requestSignal)=>financeClient.listEvents(page,pageSize,variant,requestSignal),
    signal,
   )));
-  const merged=reads.flat().filter(row=>!type||row.type===type);
-  const matched=suggestionsFromCanonicalHistory(
-   {kind:'complete',protocol:'financial-history-v1',items:merged},term,5,
+  assertScope();
+  const activeIds=new Set(readDataRef.current?.categories.filter(c=>c.isActive&&(!type||c.type===type)).map(c=>c.id)??[]);
+  const eligible=(row:import('../../app/finance-client').FinancialEvent)=> (!type||row.type===type)&&(!modality||activeIds.has(row.categoryId??row.category?.id??''));
+  const domain=type==='income'?'income':modality;
+  const rank=modality?suggestionsFromCanonicalHistory:descriptionSuggestionsFromCanonicalHistory;
+  const merged=reads.flat().filter(eligible);
+  const matched=rank(
+   {kind:'complete',protocol:'financial-history-v1',items:merged},term,5,domain,
   );
   if(matched.length)return matched;
   // Mixed-case historical accents may not match either database case.
   // Fallback only to the bounded, consistent authenticated snapshot.
   // The server refuses unbounded snapshots; never show incomplete guesses.
   const snapshot=await financeClient.getHistorySnapshot(signal);
+  assertScope();
   if(snapshot.kind!=='complete'||snapshot.protocol!=='financial-history-v1'
     ||snapshot.consistency!=='repeatable-read'||snapshot.total>5000
     ||snapshot.items.length!==snapshot.total){
     throw new Error('AUTOCOMPLETE_HISTORY_SNAPSHOT_REQUIRED');
   }
-  return suggestionsFromCanonicalHistory(
-   {kind:'complete',protocol:'financial-history-v1',items:snapshot.items.filter(row=>!type||row.type===type)},term,5,
+  return rank(
+   {kind:'complete',protocol:'financial-history-v1',items:snapshot.items.filter(eligible)},term,5,domain,
   );
- },[]);
+ },[userId]);
  const expenseHistory=useCallback(async(query:string,signal:AbortSignal,modality?:ExpenseDraft['modality'])=>{
   const term=query.trim();
   if(!creditHistoryReady||!creditPreviewWorkspace||!stage10LocalQaWriteOptIn())
-   return searchHistorySuggestions(term,signal);
+   return searchHistorySuggestions(term,signal,'expense',modality??'cash');
   if(term.length<2)return [];
   const [events,credits]=await Promise.all([
-   searchHistorySuggestions(term,signal),
+   searchHistorySuggestions(term,signal,'expense',modality??'cash'),
    readQaCreditSuggestions(userId,creditPreviewWorkspace,term,signal),
   ]);
   if(readSession()?.user?.id!==userId)throw new Error('CREDIT_AUTOCOMPLETE_SESSION_CHANGED');
@@ -638,7 +648,8 @@ export default function PrismOperationalLaunches({
   if(methods.length!==3||!categories.length||!catalogs.accounts.some(a=>a.active&&a.kind==='monetary'))return null;
   return {...catalogs,categories,paymentMethods:methods,creditCards:[]};
  },[readData,catalogs,incomeGate]);
- const incomeHistory=useCallback((query:string,signal:AbortSignal)=>searchHistorySuggestions(query,signal,'income'),[searchHistorySuggestions]);
+ const incomeHistory=useCallback((query:string,signal:AbortSignal)=>searchHistorySuggestions(query,signal,'income','cash'),[searchHistorySuggestions]);
+ const incomeEditHistory=useCallback((query:string,signal:AbortSignal)=>searchHistorySuggestions(query,signal,'income'),[searchHistorySuggestions]);
  const incomeEditContext=useRef<{ready:boolean;workspaceId:string|null;catalogs:ExpenseCatalogs|null}>({ready:false,workspaceId:null,catalogs:null});
  const incomeEditorEnabled=qaWriteReady&&incomeEditReady&&stage10IncomeEditEnabled()&&Boolean(incomeCatalogs&&incomeEditWorkspace);
  incomeEditContext.current={ready:incomeEditorEnabled,workspaceId:incomeEditWorkspace,catalogs:incomeCatalogs};
@@ -947,6 +958,7 @@ export default function PrismOperationalLaunches({
   </div>}
   {overlay==='expense'&&catalogs&&<ExpenseForm
    catalogs={catalogs} searchHistorySuggestions={expenseHistory}
+   recommendationScope={qaWriteReady&&recommendationWorkspace?.userId===userId?recommendationWorkspace:undefined}
    loadCreditSchedule={creditPreviewWorkspace?loadCreditSchedule:undefined}
    creditSaveEnabled={stage10CreditFormQaEnabled()&&creditHistoryReady&&Boolean(creditPreviewWorkspace)}
    benefitBinding={qaWriteReady&&stage10BenefitFormQaEnabled()?benefitBinding:null}
@@ -956,9 +968,10 @@ export default function PrismOperationalLaunches({
    onBack={()=>{if(!qaSavingRef.current)setOverlay('choice');}}/>}
   {overlay==='income'&&incomeCatalogs&&<ExpenseForm
    key="income-create" launchType="income" catalogs={incomeCatalogs} searchHistorySuggestions={incomeHistory}
+   recommendationScope={qaWriteReady&&recommendationWorkspace?.userId===userId?recommendationWorkspace:undefined}
    readOnlyRealData={!qaWriteReady} saveEnabled={qaWriteReady&&!qaSaving&&!benefitMutationPending&&!pendingQaEditForUser(userId)}
    onRequestSave={createQaIncome} onBack={()=>setOverlay('choice')}/>}
-  {overlay==='income-edit'&&editedEvent&&incomeCatalogs&&incomeEditDraft(editedEvent,incomeCatalogs)&&<ExpenseForm key={'income-edit-'+editedEvent.id+':'+editedEvent.updatedAt} mode="edit" launchType="income" qaMonetaryRestricted catalogs={incomeCatalogs} initialDraft={incomeEditDraft(editedEvent,incomeCatalogs)!} searchHistorySuggestions={incomeHistory} readOnlyRealData={!incomeEditorEnabled} saveEnabled={incomeEditorEnabled&&!qaSaving&&!pendingQaEditForUser(userId)&&!pendingQaCreateForUser(userId)} onRequestSave={saveIncomeEdit} onRequestArchive={canOfferArchive?archiveCurrent:undefined} archiveEnabled={archiveEnabled} onBack={()=>{if(!qaSavingRef.current){setOverlay(null);setEditId(null);}}}/>}
+  {overlay==='income-edit'&&editedEvent&&incomeCatalogs&&incomeEditDraft(editedEvent,incomeCatalogs)&&<ExpenseForm key={'income-edit-'+editedEvent.id+':'+editedEvent.updatedAt} mode="edit" launchType="income" qaMonetaryRestricted catalogs={incomeCatalogs} initialDraft={incomeEditDraft(editedEvent,incomeCatalogs)!} searchHistorySuggestions={incomeEditHistory} readOnlyRealData={!incomeEditorEnabled} saveEnabled={incomeEditorEnabled&&!qaSaving&&!pendingQaEditForUser(userId)&&!pendingQaCreateForUser(userId)} onRequestSave={saveIncomeEdit} onRequestArchive={canOfferArchive?archiveCurrent:undefined} archiveEnabled={archiveEnabled} onBack={()=>{if(!qaSavingRef.current){setOverlay(null);setEditId(null);}}}/>}
   {overlay==='edit'&&historicalWorkbenchReady&&editedEvent&&catalogs&&editDraft&&<ExpenseForm
    key={'historical-canonical-'+editedEvent.id} mode="edit" catalogs={catalogs}
    initialDraft={editDraft} historicalRestricted readOnlyRealData={false}
