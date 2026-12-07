@@ -49,6 +49,8 @@ test('writer e formulário de Novo preservam fingerprint do baseline aprovado',(
  const changes=[
   ['searchHistorySuggestions={expenseHistory}','searchHistorySuggestions={searchHistorySuggestions}'],
   [addition,''],
+  // Normalize only the exact P1 scoped preference prop; keep the approved fingerprint unchanged.
+  ['   recommendationScope={qaWriteReady&&recommendationWorkspace?.userId===userId?recommendationWorkspace:undefined}\n',''],
   ['saveEnabled={qaWriteReady&&!qaSaving&&!benefitMutationPending&&!pendingQaEditForUser(userId)}','saveEnabled={qaWriteReady&&!qaSaving}'],
   ["onRequestSave={draft=>draft.modality==='benefit'?void createQaBenefit(draft):draft.modality==='credit'?void createQaCredit(draft):void createQaExpense(draft)}","onRequestSave={createQaExpense}"],
   ["onBack={()=>{if(!qaSavingRef.current)setOverlay('choice');}}","onBack={()=>setOverlay('choice')}"]
