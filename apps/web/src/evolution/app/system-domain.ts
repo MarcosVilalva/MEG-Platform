@@ -22,7 +22,7 @@ export function errorMessage(e:unknown){const x=e as {message?:string;missing?:n
 export type SystemData={summary:FinanceSummary;analytics:FinancialAnalytics;benefit:BenefitSummary;cashflow:FinancialCashflow;events:FinancialEvent[];accounts:Account[];categories:Category[];methods:PaymentMethod[];allMethods:PaymentMethod[];cards:CreditCard[];managedCards:CreditCard[];payables:Payable[];audit:FinancialAuditPage};
 export async function loadSystem(month:string):Promise<SystemData>{
   const [summary,analytics,benefit,cashflow,events,accounts,categories,methods,cards,managedCards,payables,audit]=await Promise.all([
-    financeClient.getSummary(month),financeClient.getAnalytics(month),financeClient.getBenefitSummary(month),financeClient.getCashflow(month),financeClient.listEventsForMonth(month),financeClient.listAccounts(),financeClient.listCategories(),financeClient.listPaymentMethods(),cardsClient.list(month),cardsClient.listManagement(month).catch(()=>[]),payablesClient.list(month),financeClient.listAudit(1,250).catch(()=>({items:[],total:0,page:1,pageSize:250}))
+    financeClient.getSummary(month),financeClient.getAnalytics(month),financeClient.getBenefitSummary(month),financeClient.getCashflow(month),financeClient.listEventsForMonth(month),financeClient.listAccounts(),financeClient.listCategories(),financeClient.listPaymentMethods(),cardsClient.list(month),cardsClient.listManagement(month).catch(()=>[]),payablesClient.list(month),financeClient.listAudit(1,100).catch(()=>({items:[],total:0,page:1,pageSize:100}))
   ]);
   return {summary,analytics,benefit,cashflow,events:events.items.filter(e=>e.status!=='archived'),accounts:accounts.filter(x=>x.isActive),categories:categories.filter(x=>x.isActive),methods:methods.filter(x=>x.isActive),allMethods:methods,cards:cards.filter(x=>x.isActive!==false),managedCards:managedCards.length?managedCards:cards,payables:payables.filter(x=>x.status!=='cancelled'),audit};
 }
@@ -82,7 +82,7 @@ export function monthsBetween(start:string,end:string){
   return result;
 }
 
-export async function loadAllEvents(pageSize=250):Promise<FinancialEventPage>{
+export async function loadAllEvents(pageSize=100):Promise<FinancialEventPage>{
   const unique=new Map<string,FinancialEvent>();
   let page=1,total=Infinity;
   while(unique.size<total&&page<=200){
@@ -92,6 +92,7 @@ export async function loadAllEvents(pageSize=250):Promise<FinancialEventPage>{
     if(!result.items?.length||result.items.length<pageSize)break;
     page+=1;
   }
+  if(page>200&&total>(page-1)*pageSize)throw new Error('Histórico excede o limite de carregamento.');
   const items=[...unique.values()].sort((a,b)=>String(b.date).localeCompare(String(a.date))||b.id.localeCompare(a.id));
   return {items,total:items.length,page:1,pageSize:items.length};
 }
